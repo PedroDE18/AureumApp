@@ -1,0 +1,8 @@
+{
+  "name": "Aureum",
+  "description": "Aureum — Stoic Personal Financial Management with deterministic ledgers, investment allocation, and Google Ecosystem Integrations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
