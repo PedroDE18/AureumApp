@@ -1,13 +1,7 @@
 import React, { useState } from 'react';
 import {
-  AlertCircle,
   CheckCircle2,
   HelpCircle,
-  ArrowRight,
-  Filter,
-  Calendar,
-  Wallet,
-  Tag,
   Check,
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
@@ -34,18 +28,18 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [resolvedFilter, setResolvedFilter] = useState<'PENDING' | 'RESOLVED'>('PENDING');
 
-  // Form states for inline editing
   const [editCategory, setEditCategory] = useState('');
   const [editAccountId, setEditAccountId] = useState('');
   const [editDescription, setEditDescription] = useState('');
 
-  // Extract all transactions flagged as incomplete
   const pendingTransactions = state.transactions.filter(
     (tx) => tx.isIncomplete && (tx.resolutionStatus === 'UNRESOLVED' || !tx.resolutionStatus)
   );
 
   const resolvedTransactions = state.transactions.filter(
-    (tx) => tx.isIncomplete && (tx.resolutionStatus === 'RESOLVED' || tx.resolutionStatus === 'MARKED_UNKNOWN')
+    (tx) =>
+      tx.isIncomplete &&
+      (tx.resolutionStatus === 'RESOLVED' || tx.resolutionStatus === 'MARKED_UNKNOWN')
   );
 
   const activeList = resolvedFilter === 'PENDING' ? pendingTransactions : resolvedTransactions;
@@ -53,7 +47,7 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
   const handleStartResolving = (tx: Transaction) => {
     setSelectedTxId(tx.id);
     setEditCategory(tx.category === 'Não Classificado' ? '' : tx.category);
-    setEditAccountId(tx.accountId);
+    setEditAccountId(tx.accountId || state.accounts[0]?.id || '');
     setEditDescription(tx.description);
   };
 
@@ -76,55 +70,49 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
   };
 
   const standardCategories = [
-    'Alimentação & Mercado',
-    'Transporte & Combustível',
-    'Educação & Cursos',
-    'Saúde & Medicamentos',
-    'Plantões Médicos',
-    'Consultório PJ',
+    'Alimentação & Saúde',
     'Moradia & Contas',
+    'Transporte',
     'Lazer & Viagens',
+    'Impostos PJ',
+    'Consultório & Estrutura',
+    'Softwares & Assinaturas',
+    'Plantões Médicos',
     'Desconhecido',
   ];
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-300">
+    <div className="space-y-8 pb-24 md:pb-8 animate-swiss">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
-              Central de Pendências
-            </h1>
-            {pendingTransactions.length > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-bold font-mono">
-                {pendingTransactions.length}
-              </span>
-            )}
-          </div>
-          <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
-            Lançamentos rápidos com informações incompletas. Zero inferências automáticas: complete quando tiver tempo ou marque como "Desconhecido".
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5]">
+            Pendências
+          </h1>
+          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-1">
+            Lançamentos incompletos aguardando classificação manual (sem inferência automática).
           </p>
         </div>
 
-        {/* Tab Filter */}
-        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-neutral-100 dark:bg-[#12141A] border border-neutral-200 dark:border-[#1E222A] w-fit">
+        <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EBEBE6] dark:bg-[#18181B] w-fit">
           <button
+            type="button"
             onClick={() => setResolvedFilter('PENDING')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               resolvedFilter === 'PENDING'
-                ? 'bg-white dark:bg-[#202530] text-neutral-900 dark:text-white shadow-xs'
-                : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-[#27272A] text-[#111111] dark:text-[#F5F5F5] shadow-xs'
+                : 'text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-white'
             }`}
           >
             A Resolver ({pendingTransactions.length})
           </button>
           <button
+            type="button"
             onClick={() => setResolvedFilter('RESOLVED')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
               resolvedFilter === 'RESOLVED'
-                ? 'bg-white dark:bg-[#202530] text-neutral-900 dark:text-white shadow-xs'
-                : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-[#27272A] text-[#111111] dark:text-[#F5F5F5] shadow-xs'
+                : 'text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-white'
             }`}
           >
             Resolvidas ({resolvedTransactions.length})
@@ -132,86 +120,61 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
         </div>
       </div>
 
-      {/* List of Incomplete Transactions */}
+      {/* List */}
       {activeList.length === 0 ? (
-        <div className="p-12 text-center rounded-2xl bg-white dark:bg-[#0E1015] border border-neutral-200 dark:border-[#1E222A] space-y-3">
-          <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-            <CheckCircle2 className="w-6 h-6" />
-          </div>
-          <h3 className="text-base font-bold text-neutral-900 dark:text-white">
+        <div className="p-12 text-center rounded-xl bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] space-y-2">
+          <CheckCircle2 className="w-6 h-6 mx-auto text-[#166534] dark:text-[#4ADE80]" />
+          <h3 className="text-sm font-semibold text-[#111111] dark:text-[#F5F5F5]">
             Nenhuma pendência ativa
           </h3>
-          <p className="text-xs text-neutral-500 max-w-md mx-auto">
-            Todos os seus lançamentos estão devidamente classificados e conciliados. Ao cadastrar gastos rapidamente pelo botão "+", eles aparecerão aqui se faltar alguma informação.
+          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] max-w-md mx-auto">
+            Todos os lançamentos estão classificados.
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl divide-y divide-[#E5E5E0] dark:divide-[#222225]">
           {activeList.map((tx) => {
             const isEditing = selectedTxId === tx.id;
-            const isResolved = tx.resolutionStatus === 'RESOLVED' || tx.resolutionStatus === 'MARKED_UNKNOWN';
+            const isResolved =
+              tx.resolutionStatus === 'RESOLVED' || tx.resolutionStatus === 'MARKED_UNKNOWN';
 
             return (
-              <div
-                key={tx.id}
-                className={`p-6 rounded-2xl bg-white dark:bg-[#0E1015] border transition-all ${
-                  isEditing
-                    ? 'border-indigo-500 ring-1 ring-indigo-500/20 shadow-md'
-                    : 'border-neutral-200 dark:border-[#1E222A] hover:border-neutral-300 dark:hover:border-[#2C323E]'
-                }`}
-              >
+              <div key={tx.id} className="p-5 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  {/* Item Summary */}
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-neutral-900 dark:text-white">
-                        {tx.description}
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-sm font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                      {tx.description}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+                      <span className="font-mono tabular-nums">{tx.date}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{tx.category || 'Categoria pendente'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {state.accounts.find((a) => a.id === tx.accountId)?.name || 'Conta pendente'}
                       </span>
                       {tx.resolutionStatus === 'MARKED_UNKNOWN' && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
-                          Marcado Desconhecido
-                        </span>
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-[#111111] dark:text-[#F5F5F5]">
+                            Marcado como Desconhecido
+                          </span>
+                        </>
                       )}
-                      {!isResolved && (
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                          Dados Incompletos
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-500">
-                      <span className="flex items-center gap-1 font-mono">
-                        <Calendar className="w-3.5 h-3.5" />
-                        {tx.date}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Tag className="w-3.5 h-3.5" />
-                        {tx.category || 'Categoria Pendente'}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Wallet className="w-3.5 h-3.5" />
-                        {state.accounts.find((a) => a.id === tx.accountId)?.name || 'Conta Pendente'}
-                      </span>
                     </div>
                   </div>
 
-                  {/* Financial Amount & Action Trigger */}
-                  <div className="flex items-center gap-4">
-                    <div
-                      className={`text-lg font-bold font-mono ${
-                        tx.type === 'INCOME'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-neutral-900 dark:text-white'
-                      }`}
-                    >
+                  <div className="flex items-center gap-4 shrink-0">
+                    <div className="text-base font-semibold font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]">
                       {tx.type === 'INCOME' ? '+' : '-'}
                       {formatCurrency(tx.amountCents)}
                     </div>
 
                     {!isResolved && !isEditing && (
                       <button
+                        type="button"
                         onClick={() => handleStartResolving(tx)}
-                        className="px-3.5 py-1.5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-black text-xs font-semibold hover:opacity-90 transition-all cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
                       >
                         Resolver
                       </button>
@@ -219,39 +182,31 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
                   </div>
                 </div>
 
-                {/* Inline Resolution Drawer */}
                 {isEditing && (
-                  <div className="mt-6 pt-6 border-t border-neutral-100 dark:border-[#1E222A] space-y-4 animate-in fade-in duration-200">
-                    <div className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                      Completar informações do lançamento:
-                    </div>
-
+                  <div className="mt-5 pt-5 border-t border-[#E5E5E0] dark:border-[#222225] space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {/* Description */}
                       <div>
-                        <label className="block text-[11px] font-medium text-neutral-500 mb-1">
+                        <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
                           Descrição
                         </label>
                         <input
                           type="text"
                           value={editDescription}
                           onChange={(e) => setEditDescription(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-[#161922] border border-neutral-200 dark:border-[#262B35] text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          placeholder="Ex: Almoço restaurante"
+                          className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#111111] dark:text-[#F5F5F5]"
                         />
                       </div>
 
-                      {/* Category */}
                       <div>
-                        <label className="block text-[11px] font-medium text-neutral-500 mb-1">
+                        <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
                           Categoria
                         </label>
                         <select
                           value={editCategory}
                           onChange={(e) => setEditCategory(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-[#161922] border border-neutral-200 dark:border-[#262B35] text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#111111] dark:text-[#F5F5F5]"
                         >
-                          <option value="">Selecione uma categoria...</option>
+                          <option value="">Selecione...</option>
                           {standardCategories.map((c) => (
                             <option key={c} value={c}>
                               {c}
@@ -260,15 +215,14 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
                         </select>
                       </div>
 
-                      {/* Account */}
                       <div>
-                        <label className="block text-[11px] font-medium text-neutral-500 mb-1">
+                        <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
                           Conta de Origem
                         </label>
                         <select
                           value={editAccountId}
                           onChange={(e) => setEditAccountId(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-[#161922] border border-neutral-200 dark:border-[#262B35] text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#111111] dark:text-[#F5F5F5]"
                         >
                           {state.accounts.map((a) => (
                             <option key={a.id} value={a.id}>
@@ -279,29 +233,28 @@ export const PendenciasView: React.FC<PendenciasViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Action Buttons */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                       <button
                         type="button"
                         onClick={() => handleMarkUnknown(tx.id)}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-neutral-100 dark:bg-[#161922] hover:bg-neutral-200 dark:hover:bg-[#202530] text-neutral-600 dark:text-neutral-400 text-xs font-medium transition-colors cursor-pointer"
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#F0F0EC] dark:bg-[#18181B] text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-white text-xs font-medium cursor-pointer"
                       >
                         <HelpCircle className="w-3.5 h-3.5" />
-                        <span>Marcar como Desconhecido (Solucionar)</span>
+                        <span>Marcar como Desconhecido</span>
                       </button>
 
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setSelectedTxId(null)}
-                          className="px-3 py-2 rounded-xl text-neutral-500 hover:text-neutral-900 dark:hover:text-white text-xs font-medium cursor-pointer"
+                          className="px-3 py-2 rounded-lg text-[#6E6E73] hover:text-[#111111] dark:hover:text-white text-xs font-medium cursor-pointer"
                         >
                           Cancelar
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSaveResolution(tx.id)}
-                          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
                           <span>Salvar & Conciliar</span>

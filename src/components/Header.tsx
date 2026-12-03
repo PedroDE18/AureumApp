@@ -1,16 +1,23 @@
 import React from 'react';
-import { Plus, Sun, Moon, AlertCircle, User, ShieldCheck } from 'lucide-react';
+import { Plus, Sun, Moon } from 'lucide-react';
 import { AppState } from '../services/storage';
-import { formatCurrency } from '../domain/financial';
 import { ThemeMode } from '../types';
+import { TabType } from './Navigation';
 
 interface HeaderProps {
   state: AppState;
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenQuickAdd: () => void;
-  onNavigateTab: (tab: any) => void;
+  onNavigateTab: (tab: TabType) => void;
   pendingCount: number;
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'AU';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -21,62 +28,61 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigateTab,
   pendingCount,
 }) => {
-  return (
-    <header className="sticky top-0 z-30 bg-[#FAFAFA]/90 dark:bg-[#050505]/90 backdrop-blur-md border-b border-neutral-200 dark:border-[#1c1f24] px-4 md:px-8 py-3 flex items-center justify-between transition-colors">
-      {/* Brand: Clean Minimalist Aureum */}
-      <div className="flex items-center gap-3">
-        <button
-          onClick={() => onNavigateTab('overview')}
-          className="flex items-center gap-2.5 text-left group cursor-pointer"
-        >
-          <div className="relative flex items-center justify-center w-8 h-8 rounded-lg bg-indigo-600 dark:bg-indigo-600 text-white shadow-sm font-serif font-black text-sm">
-            A
-          </div>
-          <span className="text-base font-bold tracking-tight text-neutral-900 dark:text-white font-sans group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-            Aureum
-          </span>
-        </button>
-      </div>
+  const fullName = state.userProfile?.name || 'Usuário';
+  const firstName = fullName.trim().split(/\s+/)[0] || 'Perfil';
+  const initials = getInitials(fullName);
 
-      <div className="flex items-center gap-2 sm:gap-3">
-        {/* Pendências Alert Pill (If any incomplete data exists) */}
+  return (
+    <header className="sticky top-0 z-30 bg-[#F7F7F5]/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-[#E5E5E0] dark:border-[#222225] px-4 md:px-8 h-14 flex items-center justify-between gap-4 transition-colors">
+      {/* Brand Wordmark — Pure Stoic Editorial Typography */}
+      <button
+        type="button"
+        onClick={() => onNavigateTab('overview')}
+        className="font-editorial text-lg font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5] hover:opacity-75 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+      >
+        Aureum
+      </button>
+
+      {/* Right Action Zone */}
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {pendingCount > 0 && (
           <button
+            type="button"
             onClick={() => onNavigateTab('pendencias')}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-semibold hover:bg-amber-500/20 transition-all cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#92400E] dark:text-[#FBBF24] hover:bg-[#EFEFE9] dark:hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <AlertCircle className="w-3.5 h-3.5" />
-            <span>{pendingCount} {pendingCount === 1 ? 'Pendência' : 'Pendências'}</span>
+            {pendingCount} {pendingCount === 1 ? 'Pendência' : 'Pendências'}
           </button>
         )}
 
-        {/* Light / Dark Mode Switcher */}
         <button
+          type="button"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Ativar Modo Claro' : 'Ativar Modo Escuro'}
-          className="p-2 rounded-lg bg-neutral-100 dark:bg-[#121417] border border-neutral-200 dark:border-[#22262e] text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
+          className="p-2 rounded-lg text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
         >
-          {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
+          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
 
-        {/* Profile Button */}
         <button
+          type="button"
           onClick={() => onNavigateTab('perfil')}
-          className="flex items-center gap-2 p-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-neutral-100 dark:bg-[#121417] border border-neutral-200 dark:border-[#22262e] text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
+          aria-label={`Abrir perfil de ${fullName}`}
+          className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-indigo-500 to-violet-600 text-white flex items-center justify-center font-bold text-[10px]">
-            PR
-          </div>
-          <span className="hidden sm:inline font-medium">Pedro</span>
+          <span className="w-6 h-6 rounded-full bg-[#111111] dark:bg-[#27272A] text-white dark:text-[#F5F5F5] flex items-center justify-center font-mono text-[10px] font-semibold">
+            {initials}
+          </span>
+          <span className="hidden sm:inline">{firstName}</span>
         </button>
 
-        {/* Quick Add Button */}
         <button
+          type="button"
           onClick={onOpenQuickAdd}
           aria-label="Novo Registro"
-          className="flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold shadow-sm transition-all active:scale-95 cursor-pointer"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
+          <Plus className="w-3.5 h-3.5 stroke-[2.2]" />
           <span>Novo</span>
         </button>
       </div>

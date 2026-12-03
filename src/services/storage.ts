@@ -30,7 +30,7 @@ export interface AppState {
   userProfile: UserProfile;
 }
 
-const STORAGE_KEY = 'aureum_state_v2';
+const STORAGE_KEY = 'aureum_state_v3';
 
 export const INITIAL_SEED_DATA: AppState = {
   userProfile: {
@@ -52,14 +52,14 @@ export const INITIAL_SEED_DATA: AppState = {
       type: 'CHECKING',
       ownership: 'PF',
       currency: 'BRL',
-      initialBalanceCents: 1245000, // R$ 12.450,00
-      color: '#8B5CF6',
+      initialBalanceCents: 1245000,
+      color: '#52525B',
       isActive: true,
-      notes: 'Conta de movimentação pessoal diária e caixinhas',
+      notes: 'Conta de movimentação pessoal diária e reserva imediata',
       yieldConfig: {
         type: 'CDI',
-        ratePct: 100, // 100% do CDI
-        accruedYieldCents: 12450, // R$ 124,50 rendidos no mês
+        ratePct: 100,
+        accruedYieldCents: 12450,
         benchmarkAnnualPct: 10.75,
       },
     },
@@ -70,14 +70,14 @@ export const INITIAL_SEED_DATA: AppState = {
       type: 'CHECKING',
       ownership: 'PJ',
       currency: 'BRL',
-      initialBalanceCents: 830000, // R$ 8.300,00
-      color: '#F59E0B',
+      initialBalanceCents: 830000,
+      color: '#3F3F46',
       isActive: true,
       notes: 'Honorários PJ, cooperativas e clínicas parceiras',
       yieldConfig: {
         type: 'CDI',
-        ratePct: 102, // 102% do CDI com liquidez diária
-        accruedYieldCents: 8720, // R$ 87,20 rendidos no mês
+        ratePct: 102,
+        accruedYieldCents: 8720,
         benchmarkAnnualPct: 10.75,
       },
     },
@@ -88,8 +88,8 @@ export const INITIAL_SEED_DATA: AppState = {
       type: 'CHECKING',
       ownership: 'PJ',
       currency: 'BRL',
-      initialBalanceCents: 350000, // R$ 3.500,00
-      color: '#EA580C',
+      initialBalanceCents: 350000,
+      color: '#27272A',
       isActive: true,
       notes: 'Recebimento de plantões secundários sem tarifa Pix PJ',
       yieldConfig: {
@@ -106,8 +106,8 @@ export const INITIAL_SEED_DATA: AppState = {
       type: 'BROKERAGE',
       ownership: 'PF',
       currency: 'BRL',
-      initialBalanceCents: 450000, // R$ 4.500,00
-      color: '#06B6D4',
+      initialBalanceCents: 450000,
+      color: '#71717A',
       isActive: true,
       notes: 'Conta de liquidação e aportes programados',
       yieldConfig: {
@@ -119,13 +119,24 @@ export const INITIAL_SEED_DATA: AppState = {
     },
     {
       id: 'acc_card_nubank',
-      name: 'Nubank Ultravioleta',
+      name: 'Nubank Ultravioleta PF',
       institution: 'Nubank',
       type: 'CREDIT_CARD',
       ownership: 'PF',
       currency: 'BRL',
       initialBalanceCents: 0,
-      color: '#6366F1',
+      color: '#3F3F46',
+      isActive: true,
+    },
+    {
+      id: 'acc_card_itau_pj',
+      name: 'Itaú Business PJ',
+      institution: 'Itaú',
+      type: 'CREDIT_CARD',
+      ownership: 'PJ',
+      currency: 'BRL',
+      initialBalanceCents: 0,
+      color: '#52525B',
       isActive: true,
     },
   ],
@@ -133,32 +144,72 @@ export const INITIAL_SEED_DATA: AppState = {
   creditCards: [
     {
       id: 'card_nubank_uv',
-      name: 'Nubank Ultravioleta',
+      name: 'Nubank Ultravioleta PF',
       institution: 'Nubank',
-      creditLimitCents: 3500000, // R$ 35.000,00
+      creditLimitCents: 3500000,
       closingDay: 25,
       dueDay: 5,
       linkedAccountId: 'acc_nubank',
       currency: 'BRL',
-      color: '#8B5CF6',
+      color: '#3F3F46',
+    },
+    {
+      id: 'card_itau_pj',
+      name: 'Itaú Business PJ',
+      institution: 'Itaú',
+      creditLimitCents: 1800000,
+      closingDay: 20,
+      dueDay: 1,
+      linkedAccountId: 'acc_itau_pj',
+      currency: 'BRL',
+      color: '#52525B',
     },
   ],
 
   transactions: [
+    // --- SUB-REDE PJ ---
     {
       id: 'tx_rec_01',
       type: 'INCOME',
-      amountCents: 420000, // R$ 4.200,00
+      amountCents: 680000, // R$ 6.800,00
       currency: 'BRL',
       date: '2026-11-01',
-      description: 'Plantão UTI Hospital São Luiz',
+      description: 'Plantões UTI & PS',
       category: 'Plantões Médicos',
       accountId: 'acc_itau_pj',
       paymentMethod: 'TRANSFER',
-      merchantOrSource: 'Hospital São Luiz',
-      tags: ['PJ', 'Plantão', 'UTI'],
+      merchantOrSource: 'Hospitais & Plantões',
+      tags: ['PJ', 'Plantão'],
       status: 'POSTED',
       receivableId: 'rec_01',
+    },
+    {
+      id: 'tx_rec_02',
+      type: 'INCOME',
+      amountCents: 340000, // R$ 3.400,00
+      currency: 'BRL',
+      date: '2026-11-03',
+      description: 'Honorários Cooperativa & Laudos',
+      category: 'Serviços PJ',
+      accountId: 'acc_inter_pj',
+      paymentMethod: 'PIX',
+      merchantOrSource: 'Serviços PJ',
+      tags: ['PJ', 'Cooperativa'],
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_exp_pj_01',
+      type: 'EXPENSE',
+      amountCents: 128000, // R$ 1.280,00
+      currency: 'BRL',
+      date: '2026-11-05',
+      description: 'Guia DAS Simples Nacional + INSS',
+      category: 'Impostos PJ',
+      accountId: 'acc_itau_pj',
+      paymentMethod: 'PIX',
+      merchantOrSource: 'Receita Federal',
+      tags: ['PJ', 'Tributos'],
+      status: 'POSTED',
     },
     {
       id: 'tx_exp_01',
@@ -167,7 +218,7 @@ export const INITIAL_SEED_DATA: AppState = {
       currency: 'BRL',
       date: '2026-11-02',
       description: 'Aluguel do Consultório',
-      category: 'Moradia & Consultório',
+      category: 'Consultório & Estrutura',
       accountId: 'acc_itau_pj',
       paymentMethod: 'BOLETO',
       merchantOrSource: 'Edifício Medical Center',
@@ -175,40 +226,28 @@ export const INITIAL_SEED_DATA: AppState = {
       status: 'POSTED',
     },
     {
-      id: 'tx_card_01',
+      id: 'tx_card_pj_01',
       type: 'CARD_PURCHASE',
-      amountCents: 38950, // R$ 389,50
+      amountCents: 48000, // R$ 480,00
       currency: 'BRL',
-      date: '2026-11-03',
-      description: 'Supermercado St Marche',
-      category: 'Alimentação',
-      accountId: 'acc_card_nubank',
+      date: '2026-11-06',
+      description: 'Prontuário Eletrônico & UpToDate',
+      category: 'Softwares & Assinaturas',
+      accountId: 'acc_card_itau_pj',
       paymentMethod: 'CREDIT_CARD',
-      creditCardId: 'card_nubank_uv',
-      merchantOrSource: 'St Marche',
-      tags: ['Essencial'],
+      creditCardId: 'card_itau_pj',
+      merchantOrSource: 'iClinic / UpToDate',
+      tags: ['PJ', 'Software'],
       status: 'POSTED',
     },
-    {
-      id: 'tx_card_02',
-      type: 'CARD_PURCHASE',
-      amountCents: 12900, // R$ 129,00
-      currency: 'BRL',
-      date: '2026-11-03',
-      description: 'Posto Shell Combustível',
-      category: 'Transporte',
-      accountId: 'acc_card_nubank',
-      paymentMethod: 'CREDIT_CARD',
-      creditCardId: 'card_nubank_uv',
-      merchantOrSource: 'Posto Shell',
-      status: 'POSTED',
-    },
+
+    // --- TRANSFERÊNCIA DIRETA PJ -> PF (PRÓ-LABORE) ---
     {
       id: 'tx_transfer_01',
       type: 'TRANSFER',
-      amountCents: 200000, // R$ 2.000,00 Itaú -> Nubank
+      amountCents: 550000, // R$ 5.500,00 Itaú PJ -> Nubank PF
       currency: 'BRL',
-      date: '2026-11-02',
+      date: '2026-11-04',
       description: 'Distribuição Lucro PJ para PF',
       category: 'Transferência',
       accountId: 'acc_itau_pj',
@@ -216,15 +255,114 @@ export const INITIAL_SEED_DATA: AppState = {
       paymentMethod: 'PIX',
       status: 'POSTED',
     },
-    // Incomplete Transactions / Pendências (Swiss Minimalism Triage Requirement)
+
+    // --- SUB-REDE PF ---
+    {
+      id: 'tx_rec_pf_01',
+      type: 'INCOME',
+      amountCents: 240000, // R$ 2.400,00
+      currency: 'BRL',
+      date: '2026-11-07',
+      description: 'Atendimentos Particulares',
+      category: 'Consultas Particulares',
+      accountId: 'acc_nubank',
+      paymentMethod: 'PIX',
+      merchantOrSource: 'Consultas Particulares',
+      tags: ['PF'],
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_card_01',
+      type: 'CARD_PURCHASE',
+      amountCents: 185000, // R$ 1.850,00
+      currency: 'BRL',
+      date: '2026-11-03',
+      description: 'Condomínio, Energia & Internet',
+      category: 'Moradia & Contas',
+      accountId: 'acc_card_nubank',
+      paymentMethod: 'CREDIT_CARD',
+      creditCardId: 'card_nubank_uv',
+      merchantOrSource: 'Residencial Jardins',
+      tags: ['Essencial'],
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_card_02',
+      type: 'CARD_PURCHASE',
+      amountCents: 74000, // R$ 740,00
+      currency: 'BRL',
+      date: '2026-11-08',
+      description: 'Restaurantes & Passagens',
+      category: 'Lazer & Viagens',
+      accountId: 'acc_card_nubank',
+      paymentMethod: 'CREDIT_CARD',
+      creditCardId: 'card_nubank_uv',
+      merchantOrSource: 'Lazer SP',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_exp_pf_pix_01',
+      type: 'EXPENSE',
+      amountCents: 112000, // R$ 1.120,00
+      currency: 'BRL',
+      date: '2026-11-09',
+      description: 'Supermercado St Marche & Farmácia',
+      category: 'Alimentação & Saúde',
+      accountId: 'acc_nubank',
+      paymentMethod: 'PIX',
+      merchantOrSource: 'St Marche',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_exp_pf_cash_01',
+      type: 'EXPENSE',
+      amountCents: 24000, // R$ 240,00
+      currency: 'BRL',
+      date: '2026-11-10',
+      description: 'Feira Orgânica & Estacionamento',
+      category: 'Alimentação & Saúde',
+      accountId: 'acc_nubank',
+      paymentMethod: 'CASH',
+      merchantOrSource: 'Feira Livre',
+      status: 'POSTED',
+    },
+
+    // --- FLUXOS VERTICAIS INVESTIMENTOS (PF <-> INVESTIMENTOS) ---
+    {
+      id: 'tx_inv_contrib_01',
+      type: 'INVESTMENT_CONTRIBUTION',
+      amountCents: 280000, // R$ 2.800,00 Aporte PF -> Investimentos
+      currency: 'BRL',
+      date: '2026-11-11',
+      description: 'Aporte Mensal Carteira (Renda Fixa & FIIs)',
+      category: 'Aportes',
+      accountId: 'acc_nubank',
+      paymentMethod: 'TRANSFER',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_inv_div_01',
+      type: 'DIVIDEND',
+      amountCents: 64500, // R$ 645,00 Dividendos Investimentos -> PF
+      currency: 'BRL',
+      date: '2026-11-14',
+      description: 'Rendimentos FIIs (HGLG11, MXRF11) & ITUB4',
+      category: 'Dividendos',
+      accountId: 'acc_nubank',
+      paymentMethod: 'TRANSFER',
+      merchantOrSource: 'Proventos Carteira',
+      status: 'POSTED',
+    },
+
+    // --- PENDÊNCIAS (Zero Inferência Automática) ---
     {
       id: 'tx_pend_01',
       type: 'EXPENSE',
       amountCents: 8900, // R$ 89,00
       currency: 'BRL',
-      date: '2026-11-04',
+      date: '2026-11-15',
       description: 'Pagamento Pix Rápido',
-      category: '', // Vazio intencionalmente! Sem inferência
+      category: '',
       accountId: 'acc_nubank',
       paymentMethod: 'PIX',
       status: 'PENDING',
@@ -238,10 +376,10 @@ export const INITIAL_SEED_DATA: AppState = {
       type: 'EXPENSE',
       amountCents: 14500, // R$ 145,00
       currency: 'BRL',
-      date: '2026-11-04',
+      date: '2026-11-15',
       description: 'Despesa de Estacionamento Valet',
       category: 'Transporte',
-      accountId: '', // Sem conta definida!
+      accountId: '',
       paymentMethod: 'DEBIT_CARD',
       status: 'PENDING',
       isIncomplete: true,
