@@ -7,7 +7,8 @@ import { ContasView } from './components/contas/ContasView';
 import { FluxoView } from './components/fluxo/FluxoView';
 import { ActivityView } from './components/activity/ActivityView';
 import { CalendarView } from './components/calendar/CalendarView';
-import { InvestmentsView } from './components/investments/InvestmentsView';
+import { InvestmentsView, InlineAssetOverride } from './components/investments/InvestmentsView';
+import { OperationSubmitPayload } from './components/investments/InvestmentOperationModal';
 import { PlanningView } from './components/planning/PlanningView';
 import { PendenciasView } from './components/pendencias/PendenciasView';
 import { SettingsView } from './components/settings/SettingsView';
@@ -18,11 +19,26 @@ import {
   ProfessionalReceivable,
   CalendarEvent,
   GoogleIntegrationSettings,
-  ValuationSource,
   ThemeMode,
+  FinancialAccount,
+  SavingsGoal,
+  Budget,
+  UserProfile,
+  FixedPortfolioTicker,
+  InvestmentEngineSettings,
+  MonthlyDividendRecord,
+  InvestmentSaleRecord,
 } from './types';
 import { GoogleIntegrationsService, DetectedShiftEvent } from './services/googleIntegrations';
-import { MarketDataService } from './services/marketData';
+import {
+  fetchSelicBCB,
+  fetchGoogleSheetsMarketCsv,
+} from './services/marketDataService';
+import {
+  calcularProventoLiquido,
+  OrdemSugerida,
+} from './domain/investmentEngine';
+import { formatCurrency } from './domain/financial';
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => StorageService.load());
@@ -30,7 +46,7 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => state.userProfile?.theme || 'dark');
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [isRefreshingQuotes, setIsRefreshingQuotes] = useState(false);
+  const [isSyncingMarket, setIsSyncingMarket] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
 
   // Synchronize state changes to localStorage
@@ -136,6 +152,7 @@ export default function App() {
           accountId: updates.accountId || tx.accountId,
           description: updates.description || tx.description,
           resolutionStatus: updates.markAsUnknown ? 'MARKED_UNKNOWN' : 'RESOLVED',
+          status: tx.status === 'PENDING' ? 'POSTED' : tx.status,
         };
       }),
     }));
@@ -146,7 +163,69 @@ export default function App() {
     );
   };
 
-  // 4. Google Calendar Sincronização (Section 12.2)
+  // 4. Bank Accounts CRUD (ContasView)
+  const handleAddAccount = (account: FinancialAccount) => {
+    setState((prev) => ({
+      ...prev,
+      accounts: [account, ...prev.accounts],
+    }));
+    showNotification(`Conta "${account.name}" adicionada.`);
+  };
+
+  const handleRemoveAccount = (accountId: string) => {
+    setState((prev) => ({
+      ...prev,
+      accounts: prev.accounts.filter((a) => a.id !== accountId),
+    }));
+    showNotification('Conta bancária removida.');
+  };
+
+  // 5. Goals & Budgets CRUD (PlanningView)
+  const handleAddGoal = (goal: SavingsGoal) => {
+    setState((prev) => ({
+      ...prev,
+      goals: [...prev.goals, goal],
+    }));
+    showNotification(`Meta "${goal.name}" criada.`);
+  };
+
+  const handleUpdateGoal = (goal: SavingsGoal) => {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.map((g) => (g.id === goal.id ? goal : g)),
+    }));
+    showNotification(`Meta "${goal.name}" atualizada.`);
+  };
+
+  const handleDeleteGoal = (goalId: string) => {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.filter((g) => g.id !== goalId),
+    }));
+    showNotification('Meta removida.');
+  };
+
+  const handleUpdateBudget = (budget: Budget) => {
+    setState((prev) => ({
+      ...prev,
+      budgets: prev.budgets.map((b) => (b.id === budget.id ? budget : b)),
+    }));
+    showNotification(`Orçamento de "${budget.category}" atualizado.`);
+  };
+
+  // 6. User Profile editing (PerfilView)
+  const handleUpdateProfile = (profile: UserProfile) => {
+    setState((prev) => ({
+      ...prev,
+      userProfile: profile,
+    }));
+    if (profile.theme && profile.theme !== theme) {
+      setTheme(profile.theme);
+    }
+    showNotification('Perfil atualizado com sucesso.');
+  };
+
+  // 7. Google Calendar Sincronização
   const handleSyncGoogleCalendar = async () => {
     setIsSyncing(true);
     try {
@@ -181,7 +260,7 @@ export default function App() {
     }
   };
 
-  // 5. Confirming detected shift from Google Calendar into official receivable (Section 12.2)
+  // 8. Confirm detected shift from Google Calendar
   const handleConfirmGoogleShift = (shift: DetectedShiftEvent) => {
     const { receivable, calendarEvent } = GoogleIntegrationsService.convertShiftToReceivable(shift);
     setState((prev) => ({
@@ -192,9 +271,13 @@ export default function App() {
     showNotification(`Plantão confirmado: Recebível gerado para ${shift.hospitalOrClient}.`);
   };
 
-  // 6. Reconciling completed shift into received money
+  // 9. Reconcile completed shift
   const handleReconcileShiftAsReceived = (event: CalendarEvent) => {
     const checkingAcc = state.accounts.find((a) => a.type === 'CHECKING') || state.accounts[0];
+    if (!checkingAcc) {
+      showNotification('Cadastre uma conta bancária antes de reconciliar o recebimento.');
+      return;
+    }
     const txId = `tx_reconciled_${Date.now()}`;
     const amount = event.amountCents || 180000;
 
@@ -229,89 +312,483 @@ export default function App() {
     showNotification(`Plantão reconciliado e valor depositado em ${checkingAcc.name}.`);
   };
 
-  // 7. Update single asset valuation
-  const handleUpdateAssetValuation = (
-    assetId: string,
-    newPriceCents: number,
-    provenanceSource: ValuationSource
+  // =========================================================================
+  // 10. INVESTIMENTOS & MOTOR DE APORTES MENSAIS
+  // =========================================================================
+
+  const handleUpdateAssetInline = (
+    ticker: FixedPortfolioTicker,
+    updates: InlineAssetOverride
   ) => {
     const now = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      investments: prev.investments.map((a) => {
-        if (a.id !== assetId) return a;
+    const ym = now.slice(0, 7);
+    const today = now.slice(0, 10);
+
+    setState((prev) => {
+      const updatedInvestments = prev.investments.map((asset) => {
+        if (asset.ticker !== ticker) return asset;
         return {
-          ...a,
-          currentPriceCents: newPriceCents,
+          ...asset,
+          currentPriceCents: updates.priceCents ?? asset.currentPriceCents,
+          pvp: updates.pvp !== undefined ? updates.pvp : asset.pvp,
+          lastDividendPerShareCents:
+            updates.lastDividendPerShareCents !== undefined
+              ? updates.lastDividendPerShareCents
+              : asset.lastDividendPerShareCents,
           lastValuationTimestamp: now,
           provenance: {
-            ...a.provenance,
-            source: provenanceSource,
+            ...asset.provenance,
+            source: updates.provenanceSource || 'MANUAL',
             valuationTimestamp: now,
             retrievalTimestamp: now,
-            isManual: provenanceSource === 'MANUAL',
+            isManual: (updates.provenanceSource || 'MANUAL') === 'MANUAL',
             isStale: false,
           },
         };
-      }),
-    }));
-    showNotification('Cotação atualizada com sucesso.');
-  };
+      });
 
-  // 8. Refresh all quotes from market data providers
-  const handleRefreshAllQuotes = async () => {
-    setIsRefreshingQuotes(true);
-    let updatedCount = 0;
-    try {
-      const now = new Date().toISOString();
-      const updatedInvestments = await Promise.all(
-        state.investments.map(async (asset) => {
-          try {
-            const quote = await MarketDataService.getQuote(
-              asset.ticker,
-              state.googleSettings.marketData.preferredProvider
-            );
-            updatedCount++;
-            return {
-              ...asset,
-              currentPriceCents: quote.priceCents,
-              lastValuationTimestamp: now,
-              provenance: {
-                source: quote.provider,
-                valuationTimestamp: quote.valuationTimestamp,
-                retrievalTimestamp: quote.retrievalTimestamp,
-                isStale: false,
-                isManual: false,
-                notes: quote.notes,
-              },
-            };
-          } catch {
-            return asset;
-          }
-        })
-      );
+      // If inline dividend-per-share changed, sync current month's dividend record cleanly
+      let updatedDividends = prev.monthlyDividends;
+      if (updates.lastDividendPerShareCents !== undefined) {
+        const targetAsset = updatedInvestments.find((a) => a.ticker === ticker);
+        const shares = targetAsset?.quantity ?? 0;
+        const grossTotal = Math.round(updates.lastDividendPerShareCents * shares);
+        const { grossCents, irWithheldCents, netCents } = calcularProventoLiquido(
+          ticker,
+          grossTotal
+        );
 
-      setState((prev) => ({
+        const filtered = prev.monthlyDividends.filter(
+          (d) => !(d.ticker === ticker && d.monthYear === ym)
+        );
+        if (grossCents > 0) {
+          filtered.push({
+            id: `div_${ticker}_${ym}_${Date.now()}`,
+            ticker,
+            monthYear: ym,
+            dataCom: targetAsset?.lastDividendDataCom || today,
+            sharesAtDataCom: shares,
+            grossPerShareCents: updates.lastDividendPerShareCents,
+            grossTotalCents: grossCents,
+            irWithheldCents,
+            netTotalCents: netCents,
+          });
+        }
+        updatedDividends = filtered;
+      }
+
+      return {
         ...prev,
         investments: updatedInvestments,
-        googleSettings: {
-          ...prev.googleSettings,
-          marketData: {
-            ...prev.googleSettings.marketData,
-            lastRefreshTimestamp: now,
-          },
+        monthlyDividends: updatedDividends,
+        investmentEngine: {
+          ...prev.investmentEngine,
+          lastMarketSyncAt: now,
         },
-      }));
+      };
+    });
 
-      showNotification(`Cotações atualizadas: ${updatedCount} ativos sincronizados.`);
-    } catch (e: any) {
-      showNotification(`Erro ao atualizar cotações: ${e.message || e}`);
+    showNotification(`${ticker} atualizado localmente.`);
+  };
+
+  const handleUpdateEngineSettings = (updates: Partial<InvestmentEngineSettings>) => {
+    setState((prev) => ({
+      ...prev,
+      investmentEngine: {
+        ...prev.investmentEngine,
+        ...updates,
+      },
+    }));
+  };
+
+  const handleSyncMarketData = async (overrideCsvUrl?: string) => {
+    setIsSyncingMarket(true);
+    const now = new Date().toISOString();
+    const ym = now.slice(0, 7);
+    const warnings: string[] = [];
+
+    try {
+      // 1. Official BCB Selic API (24h cache, force refresh on button click)
+      const selicRes = await fetchSelicBCB(true);
+      if (!selicRes.ok && selicRes.error) {
+        warnings.push(selicRes.error);
+      }
+
+      // 2. Google Sheets published CSV (if configured)
+      const csvUrl = (overrideCsvUrl ?? state.investmentEngine.sheetsCsvUrl).trim();
+      let sheetsRowsCount = 0;
+      let parsedRows: Awaited<ReturnType<typeof fetchGoogleSheetsMarketCsv>>['rows'] = [];
+
+      if (csvUrl) {
+        const sheetsRes = await fetchGoogleSheetsMarketCsv(csvUrl);
+        if (sheetsRes.ok) {
+          parsedRows = sheetsRes.rows;
+          sheetsRowsCount = parsedRows.length;
+        } else if (sheetsRes.error) {
+          warnings.push(sheetsRes.error);
+        }
+      } else {
+        warnings.push(
+          'Nenhuma URL CSV do Google Sheets configurada. Selic consultada no BCB; cotações salvas localmente foram mantidas.'
+        );
+      }
+
+      setState((prev) => {
+        const rowMap = new Map(parsedRows.map((r) => [r.ticker, r]));
+
+        const updatedInvestments = prev.investments.map((asset) => {
+          const row = rowMap.get(asset.ticker as FixedPortfolioTicker);
+          if (!row) return asset;
+          return {
+            ...asset,
+            currentPriceCents: row.precoCents ?? asset.currentPriceCents,
+            pvp: row.pvp !== null ? row.pvp : asset.pvp,
+            lastDividendPerShareCents:
+              row.ultimoDividendoCotaCents !== null
+                ? row.ultimoDividendoCotaCents
+                : asset.lastDividendPerShareCents,
+            lastDividendDataCom: row.dataCom ?? asset.lastDividendDataCom,
+            lastValuationTimestamp: now,
+            provenance: {
+              ...asset.provenance,
+              source: 'GOOGLE_SHEETS' as const,
+              valuationTimestamp: now,
+              retrievalTimestamp: now,
+              isManual: false,
+              isStale: false,
+              notes: 'Sincronizado via CSV publicado do Google Sheets (=GOOGLEFINANCE)',
+            },
+          };
+        });
+
+        // Update monthly dividends from synced CSV if dividend column provided
+        let updatedDividends = [...prev.monthlyDividends];
+        for (const row of parsedRows) {
+          if (row.ultimoDividendoCotaCents !== null && row.ultimoDividendoCotaCents > 0) {
+            const targetAsset = updatedInvestments.find((a) => a.ticker === row.ticker);
+            const shares = targetAsset?.quantity ?? 0;
+            const grossTotal = Math.round(row.ultimoDividendoCotaCents * shares);
+            const { grossCents, irWithheldCents, netCents } = calcularProventoLiquido(
+              row.ticker,
+              grossTotal
+            );
+            updatedDividends = updatedDividends.filter(
+              (d) => !(d.ticker === row.ticker && d.monthYear === ym)
+            );
+            if (grossCents > 0) {
+              updatedDividends.push({
+                id: `div_sheets_${row.ticker}_${ym}_${Date.now()}`,
+                ticker: row.ticker,
+                monthYear: ym,
+                dataCom: row.dataCom || now.slice(0, 10),
+                sharesAtDataCom: shares,
+                grossPerShareCents: row.ultimoDividendoCotaCents,
+                grossTotalCents: grossCents,
+                irWithheldCents,
+                netTotalCents: netCents,
+              });
+            }
+          }
+        }
+
+        return {
+          ...prev,
+          investments: updatedInvestments,
+          monthlyDividends: updatedDividends,
+          investmentEngine: {
+            ...prev.investmentEngine,
+            selicAnnualPct: selicRes.ok && selicRes.ratePct ? selicRes.ratePct : prev.investmentEngine.selicAnnualPct,
+            selicSource: selicRes.ok ? 'BCB' : prev.investmentEngine.selicSource,
+            selicUpdatedAt: selicRes.ok && selicRes.fetchedAt ? selicRes.fetchedAt : prev.investmentEngine.selicUpdatedAt,
+            sheetsCsvUrl: csvUrl,
+            lastMarketSyncAt: now,
+            lastMarketSyncError: warnings.length > 0 ? warnings.join(' ') : null,
+          },
+        };
+      });
+
+      if (selicRes.ok && sheetsRowsCount > 0) {
+        showNotification(
+          `Sincronizado: Selic ${selicRes.ratePct?.toFixed(2).replace('.', ',')}% (BCB) e ${sheetsRowsCount} ativos via Google Sheets.`
+        );
+      } else if (selicRes.ok) {
+        showNotification(
+          `Selic atualizada via BCB: ${selicRes.ratePct?.toFixed(2).replace('.', ',')}% a.a.`
+        );
+      } else if (sheetsRowsCount > 0) {
+        showNotification(`${sheetsRowsCount} ativos sincronizados via Google Sheets.`);
+      } else {
+        showNotification('Sincronização parcial: últimos valores salvos preservados.');
+      }
     } finally {
-      setIsRefreshingQuotes(false);
+      setIsSyncingMarket(false);
     }
   };
 
-  // 9. Update Google settings
+  const handleRecordInvestmentOperation = (payload: OperationSubmitPayload) => {
+    const now = new Date().toISOString();
+    const ym = payload.date.slice(0, 7);
+    const defaultPfAccount =
+      state.accounts.find((a) => a.ownership === 'PF' && a.type !== 'CREDIT_CARD') ||
+      state.accounts[0];
+
+    setState((prev) => {
+      let updatedInvestments = [...prev.investments];
+      let updatedDividends = [...prev.monthlyDividends];
+      let updatedSales = [...prev.investmentSales];
+      let updatedTransactions = [...prev.transactions];
+
+      if (payload.kind === 'BUY') {
+        updatedInvestments = prev.investments.map((asset) => {
+          if (asset.ticker !== payload.ticker) return asset;
+          return {
+            ...asset,
+            quantity: asset.quantity + payload.quantity,
+            costBasisCents: asset.costBasisCents + payload.totalCents,
+            currentPriceCents: payload.unitPriceCents,
+            lastValuationTimestamp: now,
+          };
+        });
+
+        if (defaultPfAccount) {
+          updatedTransactions = [
+            {
+              id: `tx_buy_${payload.ticker}_${Date.now()}`,
+              type: 'INVESTMENT_CONTRIBUTION',
+              amountCents: payload.totalCents,
+              currency: 'BRL',
+              date: payload.date,
+              description: `Compra ${payload.quantity}× ${payload.ticker}`,
+              category: 'Aportes',
+              accountId: defaultPfAccount.id,
+              paymentMethod: 'TRANSFER',
+              status: 'POSTED',
+              notes: payload.notes,
+            },
+            ...updatedTransactions,
+          ];
+        }
+      } else if (payload.kind === 'RF_CONTRIBUTION') {
+        updatedInvestments = prev.investments.map((asset) => {
+          if (asset.ticker !== 'RF') return asset;
+          return {
+            ...asset,
+            quantity: 1,
+            currentPriceCents: asset.currentPriceCents + payload.totalCents,
+            costBasisCents: asset.costBasisCents + payload.totalCents,
+            lastValuationTimestamp: now,
+          };
+        });
+
+        if (defaultPfAccount) {
+          updatedTransactions = [
+            {
+              id: `tx_rf_${Date.now()}`,
+              type: 'INVESTMENT_CONTRIBUTION',
+              amountCents: payload.totalCents,
+              currency: 'BRL',
+              date: payload.date,
+              description: 'Aporte Renda Fixa (Longo Prazo)',
+              category: 'Aportes',
+              accountId: defaultPfAccount.id,
+              paymentMethod: 'TRANSFER',
+              status: 'POSTED',
+              notes: payload.notes,
+            },
+            ...updatedTransactions,
+          ];
+        }
+      } else if (payload.kind === 'SELL') {
+        updatedInvestments = prev.investments.map((asset) => {
+          if (asset.ticker !== payload.ticker) return asset;
+          const remainingQty = Math.max(0, asset.quantity - payload.quantity);
+          const avgCostRatio = asset.quantity > 0 ? remainingQty / asset.quantity : 0;
+          return {
+            ...asset,
+            quantity: remainingQty,
+            costBasisCents: Math.round(asset.costBasisCents * avgCostRatio),
+            currentPriceCents: payload.unitPriceCents,
+            lastValuationTimestamp: now,
+          };
+        });
+
+        const saleRecord: InvestmentSaleRecord = {
+          id: `sale_${payload.ticker}_${Date.now()}`,
+          ticker: payload.ticker,
+          date: payload.date,
+          quantity: payload.quantity,
+          unitPriceCents: payload.unitPriceCents,
+          totalCents: payload.totalCents,
+          directToFunnel: payload.directToFunnel !== false,
+          notes: payload.notes,
+        };
+        updatedSales = [saleRecord, ...updatedSales];
+
+        if (defaultPfAccount) {
+          updatedTransactions = [
+            {
+              id: `tx_sell_${payload.ticker}_${Date.now()}`,
+              type: 'INVESTMENT_WITHDRAWAL',
+              amountCents: payload.totalCents,
+              currency: 'BRL',
+              date: payload.date,
+              description: `Venda ${payload.quantity}× ${payload.ticker}${
+                saleRecord.directToFunnel ? ' (Remanejamento)' : ''
+              }`,
+              category: 'Resgates & Remanejamento',
+              accountId: defaultPfAccount.id,
+              paymentMethod: 'TRANSFER',
+              status: 'POSTED',
+              notes: payload.notes,
+            },
+            ...updatedTransactions,
+          ];
+        }
+      } else if (payload.kind === 'DIVIDEND') {
+        const { grossCents, irWithheldCents, netCents } = calcularProventoLiquido(
+          payload.ticker,
+          payload.totalCents
+        );
+        const divRecord: MonthlyDividendRecord = {
+          id: `div_${payload.ticker}_${Date.now()}`,
+          ticker: payload.ticker,
+          monthYear: ym,
+          dataCom: payload.date,
+          sharesAtDataCom: payload.quantity,
+          grossPerShareCents: payload.grossPerShareCents ?? 0,
+          grossTotalCents: grossCents,
+          irWithheldCents,
+          netTotalCents: netCents,
+        };
+        updatedDividends = [divRecord, ...updatedDividends];
+
+        updatedInvestments = prev.investments.map((asset) => {
+          if (asset.ticker !== payload.ticker) return asset;
+          return {
+            ...asset,
+            lastDividendPerShareCents:
+              payload.grossPerShareCents ?? asset.lastDividendPerShareCents,
+            lastDividendDataCom: payload.date,
+          };
+        });
+
+        if (defaultPfAccount && netCents > 0) {
+          updatedTransactions = [
+            {
+              id: `tx_div_${payload.ticker}_${Date.now()}`,
+              type: 'DIVIDEND',
+              amountCents: netCents,
+              currency: 'BRL',
+              date: payload.date,
+              description: `Provento Líquido ${payload.ticker}${
+                irWithheldCents > 0 ? ` (IR retido ${formatCurrency(irWithheldCents)})` : ''
+              }`,
+              category: 'Dividendos',
+              accountId: defaultPfAccount.id,
+              paymentMethod: 'TRANSFER',
+              merchantOrSource: payload.ticker,
+              status: 'POSTED',
+              notes: payload.notes,
+            },
+            ...updatedTransactions,
+          ];
+        }
+      }
+
+      return {
+        ...prev,
+        investments: updatedInvestments,
+        monthlyDividends: updatedDividends,
+        investmentSales: updatedSales,
+        transactions: updatedTransactions,
+      };
+    });
+
+    const labels: Record<OperationSubmitPayload['kind'], string> = {
+      BUY: `Compra de ${payload.quantity}× ${payload.ticker} registrada.`,
+      SELL: `Venda de ${payload.quantity}× ${payload.ticker} registrada${
+        payload.directToFunnel !== false ? ' e direcionada ao funil de aportes.' : '.'
+      }`,
+      RF_CONTRIBUTION: `Aporte de ${formatCurrency(payload.totalCents)} em Renda Fixa registrado.`,
+      DIVIDEND: `Provento de ${payload.ticker} registrado no funil do mês.`,
+    };
+    showNotification(labels[payload.kind]);
+  };
+
+  const handleConfirmContributionPlan = (ordens: OrdemSugerida[], dateIso: string) => {
+    if (ordens.length === 0) return;
+    const now = new Date().toISOString();
+    const defaultPfAccount =
+      state.accounts.find((a) => a.ownership === 'PF' && a.type !== 'CREDIT_CARD') ||
+      state.accounts[0];
+
+    setState((prev) => {
+      const updatedInvestments = prev.investments.map((asset) => {
+        const matchingOrders = ordens.filter((o) => o.ticker === asset.ticker);
+        if (matchingOrders.length === 0) return asset;
+
+        if (asset.ticker === 'RF') {
+          const totalAdded = matchingOrders.reduce((s, o) => s + o.valorEstimadoCents, 0);
+          return {
+            ...asset,
+            quantity: 1,
+            currentPriceCents: asset.currentPriceCents + totalAdded,
+            costBasisCents: asset.costBasisCents + totalAdded,
+            lastValuationTimestamp: now,
+          };
+        }
+
+        const totalSharesAdded = matchingOrders.reduce((s, o) => s + o.cotasInteiras, 0);
+        const totalCostAdded = matchingOrders.reduce((s, o) => s + o.valorEstimadoCents, 0);
+        return {
+          ...asset,
+          quantity: asset.quantity + totalSharesAdded,
+          costBasisCents: asset.costBasisCents + totalCostAdded,
+          lastValuationTimestamp: now,
+        };
+      });
+
+      const newLedgerTxs: Transaction[] = defaultPfAccount
+        ? ordens.map((ordem, idx) => ({
+            id: `tx_plano_${ordem.ticker}_${Date.now()}_${idx}`,
+            type: 'INVESTMENT_CONTRIBUTION' as const,
+            amountCents: ordem.valorEstimadoCents,
+            currency: 'BRL' as const,
+            date: dateIso,
+            description: ordem.isExchangeTraded
+              ? `Aporte Plano Mensal: ${ordem.cotasInteiras}× ${ordem.ticker}`
+              : 'Aporte Plano Mensal: Renda Fixa (RF)',
+            category: 'Aportes',
+            accountId: defaultPfAccount.id,
+            paymentMethod: 'TRANSFER' as const,
+            status: 'POSTED' as const,
+            notes: ordem.motivo,
+          }))
+        : [];
+
+      // Consume current month's flagged sales once allocated so they aren't double-counted
+      const currentYm = dateIso.slice(0, 7);
+      const updatedSales = prev.investmentSales.map((s) =>
+        s.date.startsWith(currentYm) && s.directToFunnel
+          ? { ...s, directToFunnel: false, notes: `${s.notes ? `${s.notes} · ` : ''}Aportado em ${dateIso}` }
+          : s
+      );
+
+      return {
+        ...prev,
+        investments: updatedInvestments,
+        transactions: [...newLedgerTxs, ...prev.transactions],
+        investmentSales: updatedSales,
+      };
+    });
+
+    const summaryText = ordens
+      .map((o) => (o.isExchangeTraded ? `${o.cotasInteiras}× ${o.ticker}` : `RF ${formatCurrency(o.valorEstimadoCents)}`))
+      .join(' + ');
+    showNotification(`Aporte confirmado e gravado na carteira: ${summaryText}.`);
+  };
+
+  // 11. Update Google settings
   const handleUpdateGoogleSettings = (newSettings: GoogleIntegrationSettings) => {
     setState((prev) => ({
       ...prev,
@@ -320,7 +797,7 @@ export default function App() {
     showNotification('Configurações de integração salvas.');
   };
 
-  // 10. Reset / Clear data
+  // 12. Reset / Clear data
   const handleResetData = () => {
     const defaultData = StorageService.resetToDefault();
     setState(defaultData);
@@ -339,7 +816,7 @@ export default function App() {
   ).length;
 
   return (
-    <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#050505] text-neutral-900 dark:text-[#F3F4F6] flex flex-col transition-colors duration-200">
+    <div className="min-h-screen bg-[#F7F7F5] dark:bg-[#050505] text-[#111111] dark:text-[#F5F5F5] flex flex-col transition-colors duration-200">
       {/* Header */}
       <Header
         state={state}
@@ -361,7 +838,7 @@ export default function App() {
         />
 
         {/* Dynamic Main View Content Area */}
-        <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full">
+        <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full min-w-0">
           {currentTab === 'overview' && (
             <OverviewView
               state={state}
@@ -374,12 +851,15 @@ export default function App() {
             <ContasView
               state={state}
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+              onAddAccount={handleAddAccount}
+              onRemoveAccount={handleRemoveAccount}
             />
           )}
 
           {currentTab === 'fluxo' && (
             <FluxoView
               state={state}
+              onNavigateTab={setCurrentTab}
             />
           )}
 
@@ -404,9 +884,13 @@ export default function App() {
           {currentTab === 'investments' && (
             <InvestmentsView
               state={state}
-              onUpdateAssetValuation={handleUpdateAssetValuation}
-              onRefreshAllQuotes={handleRefreshAllQuotes}
-              isRefreshing={isRefreshingQuotes}
+              onUpdateAssetInline={handleUpdateAssetInline}
+              onUpdateEngineSettings={handleUpdateEngineSettings}
+              onSyncMarketData={handleSyncMarketData}
+              onRecordOperation={handleRecordInvestmentOperation}
+              onConfirmContributionPlan={handleConfirmContributionPlan}
+              onNavigateTab={setCurrentTab}
+              isSyncingMarket={isSyncingMarket}
             />
           )}
 
@@ -414,6 +898,10 @@ export default function App() {
             <PlanningView
               state={state}
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+              onAddGoal={handleAddGoal}
+              onUpdateGoal={handleUpdateGoal}
+              onDeleteGoal={handleDeleteGoal}
+              onUpdateBudget={handleUpdateBudget}
             />
           )}
 
@@ -440,6 +928,7 @@ export default function App() {
               state={state}
               theme={theme}
               onToggleTheme={toggleTheme}
+              onUpdateProfile={handleUpdateProfile}
               onResetData={handleResetData}
               onClearData={handleClearData}
               showNotification={showNotification}
@@ -456,10 +945,13 @@ export default function App() {
         onSaveTransaction={handleSaveTransaction}
       />
 
-      {/* Toast Notification */}
+      {/* Sober Stoic Toast Notification */}
       {notification && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 md:right-8 z-50 bg-neutral-900 dark:bg-[#14171d] text-white text-xs sm:text-sm font-medium px-4 py-3 rounded-2xl border border-indigo-500/40 shadow-2xl flex items-center gap-2.5 animate-in slide-in-from-bottom-3 duration-200">
-          <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 md:right-8 z-50 bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs sm:text-sm font-medium px-4 py-3 rounded-lg border border-[#27272A] dark:border-[#D4D4CE] shadow-xl max-w-md"
+        >
           <span>{notification}</span>
         </div>
       )}

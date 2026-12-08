@@ -11,6 +11,17 @@ import {
   calculatePortfolioAllocation,
 } from '../../domain/financial';
 import { TabType } from '../Navigation';
+import { PaymentMethod } from '../../types';
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  PIX: 'PIX',
+  CREDIT_CARD: 'Crédito',
+  DEBIT_CARD: 'Débito',
+  BOLETO: 'Boleto',
+  TRANSFER: 'Transferência',
+  CASH: 'Dinheiro',
+  OTHER: 'Outro',
+};
 
 interface OverviewViewProps {
   state: AppState;
@@ -54,7 +65,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-[#166534] dark:text-[#4ADE80] font-medium">
                 {portfolio.totalReturnPct >= 0 ? '+' : ''}
-                {portfolio.totalReturnPct}% em carteira
+                {portfolio.totalReturnPct.toFixed(2).replace('.', ',')}% em carteira
               </span>
             </div>
           </div>
@@ -148,7 +159,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             Taxa de Poupança
           </span>
           <div className="text-xl sm:text-2xl font-semibold text-[#111111] dark:text-[#F5F5F5] font-mono tabular-nums mt-2">
-            {cashFlow.savingsRatePct}%
+            {String(cashFlow.savingsRatePct).replace('.', ',')}%
           </div>
           <div className="w-full bg-[#EBEBE6] dark:bg-[#222225] h-1 rounded-full mt-3 overflow-hidden">
             <div
@@ -282,8 +293,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         >
                           {isTransfer ? '' : isPositive ? '+' : '-'} {formatCurrency(tx.amountCents)}
                         </span>
-                        <span className="text-[11px] text-[#98989D] dark:text-[#636366] font-mono">
-                          {tx.paymentMethod}
+                        <span className="text-[11px] text-[#98989D] dark:text-[#636366]">
+                          {PAYMENT_METHOD_LABELS[tx.paymentMethod] ?? tx.paymentMethod}
                         </span>
                       </div>
                     </div>

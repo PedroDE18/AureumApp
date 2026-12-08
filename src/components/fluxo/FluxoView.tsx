@@ -103,7 +103,7 @@ export const FluxoView: React.FC<FluxoViewProps> = ({ state, onNavigateTab }) =>
             {formatCurrency(report.netCents)}
           </div>
           <span className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-1 block font-mono tabular-nums">
-            Taxa de poupança: {savingsRate}%
+            Taxa de poupança: {savingsRate.toFixed(1).replace('.', ',')}%
           </span>
         </div>
       </div>
@@ -144,7 +144,7 @@ export const FluxoView: React.FC<FluxoViewProps> = ({ state, onNavigateTab }) =>
                         {formatCurrency(item.totalCents)}
                       </span>
                       <span className="text-[#6E6E73] dark:text-[#8E8E93] w-11 text-right">
-                        {item.percentage}%
+                        {item.percentage.toFixed(1).replace('.', ',')}%
                       </span>
                     </div>
                   </div>
@@ -188,7 +188,7 @@ export const FluxoView: React.FC<FluxoViewProps> = ({ state, onNavigateTab }) =>
                         {formatCurrency(item.totalCents)}
                       </span>
                       <span className="text-[#6E6E73] dark:text-[#8E8E93] w-11 text-right">
-                        {item.percentage}%
+                        {item.percentage.toFixed(1).replace('.', ',')}%
                       </span>
                     </div>
                   </div>

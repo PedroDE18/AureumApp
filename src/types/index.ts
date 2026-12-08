@@ -185,16 +185,24 @@ export interface ValuationProvenance {
   notes?: string;
 }
 
+export type FixedPortfolioTicker = 'WRLD11' | 'DIVD11' | 'MXRF11' | 'BTLG11' | 'SNEL11' | 'RF';
+
+export type MacroBlockId = 'acoes_global' | 'acoes_br' | 'fiis' | 'renda_fixa';
+
 export interface InvestmentAsset {
   id: string;
-  ticker: string; // e.g. PETR4, HGLG11, TESOURO_SELIC_2029, AAPL, BTC
+  ticker: string; // WRLD11, DIVD11, MXRF11, BTLG11, SNEL11, RF
   name: string;
   assetClass: AssetClass;
+  macroBlock?: MacroBlockId;
   currency: Currency;
   broker: string;
   quantity: number;
   costBasisCents: number; // total invested acquisition cost
-  currentPriceCents: number; // price per unit in cents
+  currentPriceCents: number; // price per unit in cents (for RF, quantity=1 and currentPriceCents=saldoCents)
+  pvp?: number | null; // P/VP for FIIs (e.g. 0.98, 1.03)
+  lastDividendPerShareCents?: number; // Provento bruto por cota do mês em centavos
+  lastDividendDataCom?: string; // YYYY-MM-DD
   lastValuationTimestamp: string;
   provenance: ValuationProvenance;
   fixedIncomeMetadata?: {
@@ -203,6 +211,40 @@ export interface InvestmentAsset {
     maturityDate?: string;
     liquidity: 'DAILY' | 'AT_MATURITY';
   };
+}
+
+export interface MonthlyDividendRecord {
+  id: string;
+  ticker: FixedPortfolioTicker;
+  monthYear: string; // YYYY-MM
+  dataCom: string; // YYYY-MM-DD
+  sharesAtDataCom: number;
+  grossPerShareCents: number;
+  grossTotalCents: number;
+  irWithheldCents: number; // 15% automatic on DIVD11, 0 on FIIs
+  netTotalCents: number;
+}
+
+export interface InvestmentSaleRecord {
+  id: string;
+  ticker: FixedPortfolioTicker;
+  date: string; // YYYY-MM-DD
+  quantity: number;
+  unitPriceCents: number;
+  totalCents: number;
+  directToFunnel: boolean; // "Direcionar 100% para o funil de aportes"
+  notes?: string;
+}
+
+export interface InvestmentEngineSettings {
+  selicAnnualPct: number; // e.g. 14.25
+  selicSource: 'BCB' | 'MANUAL';
+  selicUpdatedAt: string | null; // ISO timestamp
+  sheetsCsvUrl: string;
+  lastMarketSyncAt: string | null; // ISO timestamp
+  lastMarketSyncError: string | null;
+  maxAssetsPerMonth: 1 | 2 | 6;
+  sweepRemainderToRf: boolean;
 }
 
 export type InvestmentOperationType =
