@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   build_and_deploy:
     runs-on: ubuntu-latest
@@ -19,9 +23,9 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npm run build
 
-      - uses: FirebaseExtended/action-hosting-deploy@v0
+      - uses: google-github-actions/auth@v2
         with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          channelId: live
-          projectId: project-a91b3f70-b1d9-4049-9b3
+          workload_identity_provider: projects/1036005725398/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: firebasehostingadmin@project-a91b3f70-b1d9-4049-9b3.iam.gserviceaccount.com
+
+      - run: npx firebase-tools deploy --only hosting --project project-a91b3f70-b1d9-4049-9b3
