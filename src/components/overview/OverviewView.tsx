@@ -34,7 +34,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenQuickAdd,
   onNavigateTab,
 }) => {
-  const netWorth = calculateNetWorth(state.accounts, state.transactions, state.investments);
+  const netWorth = calculateNetWorth(
+    state.accounts,
+    state.transactions,
+    state.investments,
+    state.creditCards
+  );
   const currentMonthPrefix = new Date().toISOString().slice(0, 7);
   const cashFlow = calculateCashFlow(state.transactions, `${currentMonthPrefix}-01`);
   const portfolio = calculatePortfolioAllocation(state.investments);
@@ -104,17 +109,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </span>
             </button>
 
-            <div className="text-left">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('contas')}
+              className="text-left group cursor-pointer"
+            >
               <span className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] block">
                 Passivos
               </span>
-              <span className="text-sm sm:text-base font-semibold text-[#991B1B] dark:text-[#F87171] font-mono tabular-nums block mt-1 truncate">
+              <span className="text-sm sm:text-base font-semibold text-[#991B1B] dark:text-[#F87171] font-mono tabular-nums block mt-1 group-hover:underline truncate">
                 {formatCurrency(netWorth.totalLiabilitiesCents)}
               </span>
               <span className="text-[11px] text-[#98989D] dark:text-[#636366] block mt-0.5 truncate">
                 Faturas abertas
               </span>
-            </div>
+            </button>
           </div>
         </div>
       </section>

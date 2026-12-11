@@ -52,6 +52,7 @@ interface InvestmentsViewProps {
   onUpdateAssetInline: (ticker: FixedPortfolioTicker, updates: InlineAssetOverride) => void;
   onUpdateEngineSettings: (updates: Partial<InvestmentEngineSettings>) => void;
   onSyncMarketData: (overrideCsvUrl?: string) => Promise<void>;
+  onImportMarketCsvText: (csvText: string) => { ok: boolean; message: string };
   onRecordOperation: (payload: OperationSubmitPayload) => void;
   onConfirmContributionPlan: (ordens: OrdemSugerida[], dateIso: string) => void;
   onNavigateTab?: (tab: TabType) => void;
@@ -65,6 +66,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   onUpdateAssetInline,
   onUpdateEngineSettings,
   onSyncMarketData,
+  onImportMarketCsvText,
   onRecordOperation,
   onConfirmContributionPlan,
   onNavigateTab,
@@ -1169,6 +1171,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         onClose={() => setSettingsModalOpen(false)}
         onSaveSettings={onUpdateEngineSettings}
         onSyncNow={(url) => onSyncMarketData(url)}
+        onImportCsvText={onImportMarketCsvText}
       />
     </div>
   );

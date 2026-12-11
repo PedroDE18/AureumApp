@@ -24,8 +24,9 @@ import { InvestmentsView, InlineAssetOverride } from './components/investments/I
 import { OperationSubmitPayload } from './components/investments/InvestmentOperationModal';
 import { PlanningView } from './components/planning/PlanningView';
 import { PendenciasView } from './components/pendencias/PendenciasView';
-import { SettingsView } from './components/settings/SettingsView';
+import { SettingsView, SettingsSubTab } from './components/settings/SettingsView';
 import { QuickAddModal } from './components/QuickAddModal';
+import { QuickFeedbackModal } from './components/feedback/FeedbackBacklogView';
 import { VaultAuthGate, InitialDatasetChoice } from './components/auth/VaultAuthGate';
 import {
   Transaction,
@@ -34,23 +35,27 @@ import {
   GoogleIntegrationSettings,
   ThemeMode,
   FinancialAccount,
+  CreditCard,
   SavingsGoal,
   Budget,
   FixedPortfolioTicker,
   InvestmentEngineSettings,
   MonthlyDividendRecord,
   InvestmentSaleRecord,
+  FrictionFeedbackItem,
 } from './types';
 import { GoogleIntegrationsService, DetectedShiftEvent } from './services/googleIntegrations';
 import {
   fetchSelicBCB,
   fetchGoogleSheetsMarketCsv,
+  parseMarketCsv,
+  ParsedMarketRow,
 } from './services/marketDataService';
 import {
   calcularProventoLiquido,
   OrdemSugerida,
 } from './domain/investmentEngine';
-import { formatCurrency } from './domain/financial';
+import { formatCurrency, getDefaultAccount } from './domain/financial';
 
 const AUTO_LOCK_IDLE_MS = 30 * 60 * 1000; // 30 minutes of inactivity locks vault
 
@@ -86,7 +91,9 @@ export default function App() {
   // Decrypted financial state (held strictly in RAM while unlocked)
   const [state, setState] = useState<AppState>(() => StorageService.buildEmptyPersonalState());
   const [currentTab, setCurrentTab] = useState<TabType>('overview');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('VAULT');
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSyncingMarket, setIsSyncingMarket] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
@@ -448,20 +455,162 @@ export default function App() {
     );
   };
 
-  const handleAddAccount = (account: FinancialAccount) => {
-    setState((prev) => ({
-      ...prev,
-      accounts: [account, ...prev.accounts],
-    }));
-    showNotification(`Conta "${account.name}" adicionada.`);
+  const handleAddAccount = (account: FinancialAccount, linkedCard?: CreditCard) => {
+    setState((prev) => {
+      const existingBankCount = prev.accounts.filter((a) => a.type !== 'CREDIT_CARD').length;
+      const shouldBeDefault = account.isDefault || existingBankCount === 0;
+      const normalizedExisting = shouldBeDefault
+        ? prev.accounts.map((a) => ({ ...a, isDefault: false }))
+        : prev.accounts;
+      const newAcc: FinancialAccount = { ...account, isDefault: shouldBeDefault };
+
+      return {
+        ...prev,
+        accounts: [newAcc, ...normalizedExisting],
+        creditCards: linkedCard ? [linkedCard, ...prev.creditCards] : prev.creditCards,
+      };
+    });
+    showNotification(
+      linkedCard
+        ? `Conta "${account.name}" e cartão "${linkedCard.name}" adicionados.`
+        : `Conta "${account.name}" adicionada.`
+    );
   };
 
   const handleRemoveAccount = (accountId: string) => {
+    setState((prev) => {
+      const removedWasDefault = prev.accounts.find((a) => a.id === accountId)?.isDefault;
+      const remaining = prev.accounts.filter((a) => a.id !== accountId);
+      if (removedWasDefault) {
+        const firstBankIdx = remaining.findIndex((a) => a.type !== 'CREDIT_CARD');
+        if (firstBankIdx >= 0) {
+          remaining[firstBankIdx] = { ...remaining[firstBankIdx], isDefault: true };
+        }
+      }
+      return {
+        ...prev,
+        accounts: remaining,
+      };
+    });
+    showNotification('Conta bancária removida.');
+  };
+
+  const handleSetDefaultAccount = (accountId: string) => {
+    const target = state.accounts.find((a) => a.id === accountId);
     setState((prev) => ({
       ...prev,
-      accounts: prev.accounts.filter((a) => a.id !== accountId),
+      accounts: prev.accounts.map((a) => ({
+        ...a,
+        isDefault: a.id === accountId,
+      })),
     }));
-    showNotification('Conta bancária removida.');
+    showNotification(
+      target ? `"${target.name}" definida como conta padrão.` : 'Conta padrão atualizada.'
+    );
+  };
+
+  const handleAddCreditCard = (card: CreditCard) => {
+    setState((prev) => ({
+      ...prev,
+      creditCards: [card, ...prev.creditCards],
+    }));
+    showNotification(
+      `Cartão "${card.name}" associado (fecha dia ${card.closingDay}, vence dia ${card.dueDay}).`
+    );
+  };
+
+  const handleRemoveCreditCard = (cardId: string) => {
+    setState((prev) => ({
+      ...prev,
+      creditCards: prev.creditCards.filter((c) => c.id !== cardId),
+    }));
+    showNotification('Cartão de crédito removido.');
+  };
+
+  const handlePayCreditCardBill = (
+    card: CreditCard,
+    amountCents: number,
+    payingAccountId: string,
+    dateIso: string
+  ) => {
+    const legacyCardAcc = state.accounts.find(
+      (a) =>
+        a.type === 'CREDIT_CARD' &&
+        (a.name.toLowerCase() === card.name.toLowerCase() ||
+          a.institution.toLowerCase() === card.institution.toLowerCase())
+    );
+
+    const paymentTx: Transaction = {
+      id: `tx_cc_pay_${Date.now()}`,
+      type: 'CARD_PAYMENT',
+      amountCents,
+      currency: card.currency || 'BRL',
+      date: dateIso,
+      description: `Pagamento Fatura · ${card.name}`,
+      category: 'Pagamento de Fatura',
+      accountId: payingAccountId,
+      targetAccountId: legacyCardAcc?.id,
+      creditCardId: card.id,
+      paymentMethod: 'TRANSFER',
+      merchantOrSource: card.institution,
+      status: 'POSTED',
+    };
+
+    setState((prev) => ({
+      ...prev,
+      transactions: [paymentTx, ...prev.transactions],
+    }));
+
+    showNotification(
+      `Fatura de ${card.name} paga (${formatCurrency(amountCents)}). Passivo liquidado.`
+    );
+  };
+
+  const handleAddCalendarEvent = (event: CalendarEvent) => {
+    setState((prev) => ({
+      ...prev,
+      calendarEvents: [event, ...prev.calendarEvents],
+    }));
+    showNotification(`Evento "${event.title}" adicionado ao calendário.`);
+  };
+
+  const handleUpdateCalendarEvent = (event: CalendarEvent) => {
+    setState((prev) => ({
+      ...prev,
+      calendarEvents: prev.calendarEvents.map((e) => (e.id === event.id ? event : e)),
+    }));
+    showNotification(`Evento "${event.title}" atualizado.`);
+  };
+
+  const handleDeleteCalendarEvent = (eventId: string) => {
+    setState((prev) => ({
+      ...prev,
+      calendarEvents: prev.calendarEvents.filter((e) => e.id !== eventId),
+    }));
+    showNotification('Evento removido do calendário.');
+  };
+
+  const handleAddFeedbackItem = (item: FrictionFeedbackItem) => {
+    setState((prev) => ({
+      ...prev,
+      feedbackItems: [item, ...(prev.feedbackItems || [])],
+    }));
+    showNotification('Atrito/melhoria salvo no backlog do cofre.');
+  };
+
+  const handleUpdateFeedbackItem = (item: FrictionFeedbackItem) => {
+    setState((prev) => ({
+      ...prev,
+      feedbackItems: (prev.feedbackItems || []).map((f) => (f.id === item.id ? item : f)),
+    }));
+  };
+
+  const handleDeleteFeedbackItem = (itemId: string) => {
+    setState((prev) => ({
+      ...prev,
+      feedbackItems: (prev.feedbackItems || []).filter((f) => f.id !== itemId),
+    }));
+    showNotification('Registro removido do backlog.');
   };
 
   const handleAddGoal = (goal: SavingsGoal) => {
@@ -542,7 +691,7 @@ export default function App() {
   };
 
   const handleReconcileShiftAsReceived = (event: CalendarEvent) => {
-    const checkingAcc = state.accounts.find((a) => a.type === 'CHECKING') || state.accounts[0];
+    const checkingAcc = getDefaultAccount(state.accounts) || state.accounts[0];
     if (!checkingAcc) {
       showNotification('Cadastre uma conta bancária antes de reconciliar o recebimento.');
       return;
@@ -665,6 +814,128 @@ export default function App() {
     }));
   };
 
+  const applyMarketRowsToState = useCallback(
+    (
+      prev: AppState,
+      parsedRows: ParsedMarketRow[],
+      now: string,
+      ym: string,
+      notesLabel: string
+    ): { investments: AppState['investments']; monthlyDividends: AppState['monthlyDividends'] } => {
+      const rowMap = new Map(parsedRows.map((r) => [r.ticker, r]));
+
+      const updatedInvestments = prev.investments.map((asset) => {
+        const row = rowMap.get(asset.ticker as FixedPortfolioTicker);
+        if (!row) return asset;
+
+        const nextDividendPerShareCents =
+          row.ultimoDividendoCotaCents !== null &&
+          (row.ultimoDividendoCotaCents > 0 || asset.ticker === 'WRLD11')
+            ? row.ultimoDividendoCotaCents
+            : asset.lastDividendPerShareCents;
+
+        return {
+          ...asset,
+          currentPriceCents: row.precoCents ?? asset.currentPriceCents,
+          pvp: row.pvp !== null ? row.pvp : asset.pvp,
+          lastDividendPerShareCents: nextDividendPerShareCents,
+          lastDividendDataCom: row.dataCom ?? asset.lastDividendDataCom,
+          lastValuationTimestamp: now,
+          provenance: {
+            ...asset.provenance,
+            source: 'GOOGLE_SHEETS' as const,
+            valuationTimestamp: now,
+            retrievalTimestamp: now,
+            isManual: false,
+            isStale: false,
+            notes: notesLabel,
+          },
+        };
+      });
+
+      let updatedDividends = [...prev.monthlyDividends];
+      for (const row of parsedRows) {
+        if (row.ultimoDividendoCotaCents !== null && row.ultimoDividendoCotaCents > 0) {
+          const targetAsset = updatedInvestments.find((a) => a.ticker === row.ticker);
+          const shares = targetAsset?.quantity ?? 0;
+          const grossTotal = Math.round(row.ultimoDividendoCotaCents * shares);
+          const { grossCents, irWithheldCents, netCents } = calcularProventoLiquido(
+            row.ticker,
+            grossTotal
+          );
+          updatedDividends = updatedDividends.filter(
+            (d) => !(d.ticker === row.ticker && d.monthYear === ym)
+          );
+          if (grossCents > 0) {
+            updatedDividends.push({
+              id: `div_sheets_${row.ticker}_${ym}_${Date.now()}`,
+              ticker: row.ticker,
+              monthYear: ym,
+              dataCom: row.dataCom || now.slice(0, 10),
+              sharesAtDataCom: shares,
+              grossPerShareCents: row.ultimoDividendoCotaCents,
+              grossTotalCents: grossCents,
+              irWithheldCents,
+              netTotalCents: netCents,
+            });
+          }
+        }
+      }
+
+      return { investments: updatedInvestments, monthlyDividends: updatedDividends };
+    },
+    []
+  );
+
+  const handleImportMarketCsvText = (csvText: string): { ok: boolean; message: string } => {
+    const now = new Date().toISOString();
+    const ym = now.slice(0, 7);
+    const { rows, warnings } = parseMarketCsv(csvText);
+
+    if (rows.length === 0) {
+      const errorMsg =
+        warnings[0] ||
+        'Nenhum dos 5 tickers fixos (WRLD11, DIVD11, MXRF11, BTLG11, SNEL11) com valores válidos foi encontrado no CSV.';
+      setState((prev) => ({
+        ...prev,
+        investmentEngine: {
+          ...prev.investmentEngine,
+          lastMarketSyncError: errorMsg,
+        },
+      }));
+      showNotification(errorMsg);
+      return { ok: false, message: errorMsg };
+    }
+
+    setState((prev) => {
+      const { investments, monthlyDividends } = applyMarketRowsToState(
+        prev,
+        rows,
+        now,
+        ym,
+        'Importado diretamente via CSV do Google Sheets'
+      );
+      return {
+        ...prev,
+        investments,
+        monthlyDividends,
+        investmentEngine: {
+          ...prev.investmentEngine,
+          lastMarketSyncAt: now,
+          lastMarketSyncError: warnings.length > 0 ? warnings.join(' ') : null,
+        },
+      };
+    });
+
+    const tickersList = rows.map((r) => r.ticker).join(', ');
+    const summaryMsg =
+      warnings.length > 0
+        ? `${rows.length} ativos atualizados (${tickersList}). Aviso: ${warnings[0]}`
+        : `${rows.length} ativos atualizados via CSV (${tickersList}).`;
+    showNotification(summaryMsg);
+    return { ok: true, message: summaryMsg };
+  };
+
   const handleSyncMarketData = async (overrideCsvUrl?: string) => {
     setIsSyncingMarket(true);
     const now = new Date().toISOString();
@@ -679,13 +950,16 @@ export default function App() {
 
       const csvUrl = (overrideCsvUrl ?? state.investmentEngine.sheetsCsvUrl).trim();
       let sheetsRowsCount = 0;
-      let parsedRows: Awaited<ReturnType<typeof fetchGoogleSheetsMarketCsv>>['rows'] = [];
+      let parsedRows: ParsedMarketRow[] = [];
 
       if (csvUrl) {
         const sheetsRes = await fetchGoogleSheetsMarketCsv(csvUrl);
         if (sheetsRes.ok) {
           parsedRows = sheetsRes.rows;
           sheetsRowsCount = parsedRows.length;
+          if (sheetsRes.warnings && sheetsRes.warnings.length > 0) {
+            warnings.push(...sheetsRes.warnings);
+          }
         } else if (sheetsRes.error) {
           warnings.push(sheetsRes.error);
         }
@@ -696,66 +970,18 @@ export default function App() {
       }
 
       setState((prev) => {
-        const rowMap = new Map(parsedRows.map((r) => [r.ticker, r]));
-
-        const updatedInvestments = prev.investments.map((asset) => {
-          const row = rowMap.get(asset.ticker as FixedPortfolioTicker);
-          if (!row) return asset;
-          return {
-            ...asset,
-            currentPriceCents: row.precoCents ?? asset.currentPriceCents,
-            pvp: row.pvp !== null ? row.pvp : asset.pvp,
-            lastDividendPerShareCents:
-              row.ultimoDividendoCotaCents !== null
-                ? row.ultimoDividendoCotaCents
-                : asset.lastDividendPerShareCents,
-            lastDividendDataCom: row.dataCom ?? asset.lastDividendDataCom,
-            lastValuationTimestamp: now,
-            provenance: {
-              ...asset.provenance,
-              source: 'GOOGLE_SHEETS' as const,
-              valuationTimestamp: now,
-              retrievalTimestamp: now,
-              isManual: false,
-              isStale: false,
-              notes: 'Sincronizado via CSV publicado do Google Sheets (=GOOGLEFINANCE)',
-            },
-          };
-        });
-
-        let updatedDividends = [...prev.monthlyDividends];
-        for (const row of parsedRows) {
-          if (row.ultimoDividendoCotaCents !== null && row.ultimoDividendoCotaCents > 0) {
-            const targetAsset = updatedInvestments.find((a) => a.ticker === row.ticker);
-            const shares = targetAsset?.quantity ?? 0;
-            const grossTotal = Math.round(row.ultimoDividendoCotaCents * shares);
-            const { grossCents, irWithheldCents, netCents } = calcularProventoLiquido(
-              row.ticker,
-              grossTotal
-            );
-            updatedDividends = updatedDividends.filter(
-              (d) => !(d.ticker === row.ticker && d.monthYear === ym)
-            );
-            if (grossCents > 0) {
-              updatedDividends.push({
-                id: `div_sheets_${row.ticker}_${ym}_${Date.now()}`,
-                ticker: row.ticker,
-                monthYear: ym,
-                dataCom: row.dataCom || now.slice(0, 10),
-                sharesAtDataCom: shares,
-                grossPerShareCents: row.ultimoDividendoCotaCents,
-                grossTotalCents: grossCents,
-                irWithheldCents,
-                netTotalCents: netCents,
-              });
-            }
-          }
-        }
+        const { investments, monthlyDividends } = applyMarketRowsToState(
+          prev,
+          parsedRows,
+          now,
+          ym,
+          'Sincronizado via CSV do Google Sheets (=GOOGLEFINANCE)'
+        );
 
         return {
           ...prev,
-          investments: updatedInvestments,
-          monthlyDividends: updatedDividends,
+          investments,
+          monthlyDividends,
           investmentEngine: {
             ...prev.investmentEngine,
             selicAnnualPct:
@@ -778,12 +1004,12 @@ export default function App() {
         showNotification(
           `Sincronizado: Selic ${selicRes.ratePct?.toFixed(2).replace('.', ',')}% (BCB) e ${sheetsRowsCount} ativos via Google Sheets.`
         );
+      } else if (sheetsRowsCount > 0) {
+        showNotification(`${sheetsRowsCount} ativos sincronizados via Google Sheets.`);
       } else if (selicRes.ok) {
         showNotification(
           `Selic atualizada via BCB: ${selicRes.ratePct?.toFixed(2).replace('.', ',')}% a.a.`
         );
-      } else if (sheetsRowsCount > 0) {
-        showNotification(`${sheetsRowsCount} ativos sincronizados via Google Sheets.`);
       } else {
         showNotification('Sincronização parcial: últimos valores salvos preservados.');
       }
@@ -1085,6 +1311,8 @@ export default function App() {
     return (
       <VaultAuthGate
         mode={gateState}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         userEmail={authUser?.email}
         unauthorizedEmail={unauthorizedEmail}
         vaultMeta={vaultMeta}
@@ -1103,22 +1331,35 @@ export default function App() {
     (t) => t.isIncomplete && (t.resolutionStatus === 'UNRESOLVED' || !t.resolutionStatus)
   ).length;
 
+  const openFeedbackCount = (state.feedbackItems || []).filter(
+    (f) => f.status !== 'RESOLVIDO'
+  ).length;
+
+  const handleSelectTab = (tab: TabType) => {
+    if (tab === 'settings' && currentTab !== 'settings') {
+      setSettingsSubTab('VAULT');
+    }
+    setCurrentTab(tab);
+  };
+
   return (
     <div className="min-h-screen bg-[#F7F7F5] dark:bg-[#050505] text-[#111111] dark:text-[#F5F5F5] flex flex-col transition-colors duration-200">
       <Header
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenQuickAdd={() => setIsQuickAddOpen(true)}
-        onNavigateTab={setCurrentTab}
+        onOpenQuickFeedback={() => setIsFeedbackModalOpen(true)}
+        onNavigateTab={handleSelectTab}
         onLockVault={handleLockVault}
         vaultSyncStatus={vaultSyncStatus}
         pendingCount={pendingCount}
+        openFeedbackCount={openFeedbackCount}
       />
 
       <div className="flex-1 flex w-full">
         <Navigation
           currentTab={currentTab}
-          onSelectTab={setCurrentTab}
+          onSelectTab={handleSelectTab}
           onOpenQuickAdd={() => setIsQuickAddOpen(true)}
           pendingCount={pendingCount}
         />
@@ -1128,7 +1369,7 @@ export default function App() {
             <OverviewView
               state={state}
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
-              onNavigateTab={setCurrentTab}
+              onNavigateTab={handleSelectTab}
             />
           )}
 
@@ -1138,11 +1379,15 @@ export default function App() {
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
               onAddAccount={handleAddAccount}
               onRemoveAccount={handleRemoveAccount}
+              onSetDefaultAccount={handleSetDefaultAccount}
+              onAddCreditCard={handleAddCreditCard}
+              onRemoveCreditCard={handleRemoveCreditCard}
+              onPayCreditCardBill={handlePayCreditCardBill}
             />
           )}
 
           {currentTab === 'fluxo' && (
-            <FluxoView state={state} onNavigateTab={setCurrentTab} />
+            <FluxoView state={state} onNavigateTab={handleSelectTab} />
           )}
 
           {currentTab === 'activity' && (
@@ -1159,6 +1404,9 @@ export default function App() {
               onSyncCalendar={handleSyncGoogleCalendar}
               onConfirmShift={handleConfirmGoogleShift}
               onReconcileShiftAsReceived={handleReconcileShiftAsReceived}
+              onAddCalendarEvent={handleAddCalendarEvent}
+              onUpdateCalendarEvent={handleUpdateCalendarEvent}
+              onDeleteCalendarEvent={handleDeleteCalendarEvent}
               isSyncing={isSyncing}
             />
           )}
@@ -1169,9 +1417,10 @@ export default function App() {
               onUpdateAssetInline={handleUpdateAssetInline}
               onUpdateEngineSettings={handleUpdateEngineSettings}
               onSyncMarketData={handleSyncMarketData}
+              onImportMarketCsvText={handleImportMarketCsvText}
               onRecordOperation={handleRecordInvestmentOperation}
               onConfirmContributionPlan={handleConfirmContributionPlan}
-              onNavigateTab={setCurrentTab}
+              onNavigateTab={handleSelectTab}
               isSyncingMarket={isSyncingMarket}
             />
           )}
@@ -1208,10 +1457,18 @@ export default function App() {
               onImportState={handleImportState}
               onUpdateGoogleSettings={handleUpdateGoogleSettings}
               onSyncGoogleCalendar={handleSyncGoogleCalendar}
+              onUpdateEngineSettings={handleUpdateEngineSettings}
+              onSyncMarketData={handleSyncMarketData}
+              onImportMarketCsvText={handleImportMarketCsvText}
               onResetData={handleResetData}
               onClearData={handleClearData}
+              onAddFeedbackItem={handleAddFeedbackItem}
+              onUpdateFeedbackItem={handleUpdateFeedbackItem}
+              onDeleteFeedbackItem={handleDeleteFeedbackItem}
+              initialSubTab={settingsSubTab}
               showNotification={showNotification}
               isSyncing={isSyncing}
+              isSyncingMarket={isSyncingMarket}
             />
           )}
         </main>
@@ -1222,6 +1479,18 @@ export default function App() {
         onClose={() => setIsQuickAddOpen(false)}
         state={state}
         onSaveTransaction={handleSaveTransaction}
+      />
+
+      <QuickFeedbackModal
+        isOpen={isFeedbackModalOpen}
+        currentTab={currentTab}
+        openCount={openFeedbackCount}
+        onClose={() => setIsFeedbackModalOpen(false)}
+        onAddItem={handleAddFeedbackItem}
+        onOpenFullBacklog={() => {
+          setSettingsSubTab('FEEDBACK');
+          setCurrentTab('settings');
+        }}
       />
 
       {notification && (

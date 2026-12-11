@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Aureum">
+  <rect x="2" y="2" width="96" height="96" rx="22" fill="#050505" stroke="#222225" stroke-width="2" />
+  <text
+    x="50"
+    y="70"
+    text-anchor="middle"
+    fill="#FFFFFF"
+    font-family="Lora, Georgia, 'Times New Roman', serif"
+    font-size="62"
+    font-weight="600"
+    letter-spacing="-1"
+  >A</text>
+</svg>

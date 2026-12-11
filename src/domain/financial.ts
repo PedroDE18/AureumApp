@@ -48,7 +48,39 @@ export function parseCurrencyToCents(input: string): number {
 }
 
 /**
+ * Returns true if the transaction represents a credit-card expense
+ * (either unified EXPENSE with paymentMethod === 'CREDIT_CARD' or legacy CARD_PURCHASE).
+ */
+export function isCreditCardExpense(tx: Transaction): boolean {
+  return (
+    tx.type === 'CARD_PURCHASE' ||
+    (tx.type === 'EXPENSE' && tx.paymentMethod === 'CREDIT_CARD')
+  );
+}
+
+/**
+ * Returns the user's primary/default non-credit-card account (or first active bank account).
+ */
+export function getDefaultAccount(accounts: FinancialAccount[]): FinancialAccount | undefined {
+  const bankAccounts = accounts.filter((a) => a.type !== 'CREDIT_CARD');
+  return bankAccounts.find((a) => a.isDefault) || bankAccounts[0];
+}
+
+/**
+ * Sorts bank accounts so the default account always appears first.
+ */
+export function sortAccountsWithDefaultFirst(accounts: FinancialAccount[]): FinancialAccount[] {
+  return [...accounts].sort((a, b) => {
+    if (a.isDefault && !b.isDefault) return -1;
+    if (!a.isDefault && b.isDefault) return 1;
+    return 0;
+  });
+}
+
+/**
  * Derives current balances for accounts from initial balance + posted transactions.
+ * Credit-card expenses do NOT prematurely drain checking/cash accounts; they accumulate
+ * as credit-card liabilities until settled via CARD_PAYMENT.
  * Returns map of accountId -> balance in cents.
  */
 export function calculateAccountBalances(
@@ -56,15 +88,27 @@ export function calculateAccountBalances(
   transactions: Transaction[]
 ): Record<string, number> {
   const balances: Record<string, number> = {};
+  const accountTypeMap = new Map<string, FinancialAccount['type']>();
 
   for (const acc of accounts) {
     balances[acc.id] = acc.initialBalanceCents;
+    accountTypeMap.set(acc.id, acc.type);
   }
 
   for (const tx of transactions) {
     if (tx.status === 'VOIDED') continue;
 
     const amount = tx.amountCents;
+    const accType = accountTypeMap.get(tx.accountId);
+
+    if (isCreditCardExpense(tx)) {
+      // Only deduct directly if booked onto a dedicated CREDIT_CARD liability account.
+      // Checking/savings accounts are NOT debited until the card bill (CARD_PAYMENT) is paid.
+      if (accType === 'CREDIT_CARD' && balances[tx.accountId] !== undefined) {
+        balances[tx.accountId] -= amount;
+      }
+      continue;
+    }
 
     switch (tx.type) {
       case 'INCOME':
@@ -92,12 +136,6 @@ export function calculateAccountBalances(
         }
         break;
 
-      case 'CARD_PURCHASE':
-        if (balances[tx.accountId] !== undefined) {
-          balances[tx.accountId] -= amount;
-        }
-        break;
-
       case 'CARD_PAYMENT':
         if (balances[tx.accountId] !== undefined) {
           balances[tx.accountId] -= amount;
@@ -108,6 +146,10 @@ export function calculateAccountBalances(
         break;
 
       case 'REFUND':
+        // Credit card refunds reduce card liability rather than inflating checking cash
+        if (tx.paymentMethod === 'CREDIT_CARD' && accType !== 'CREDIT_CARD') {
+          break;
+        }
         if (balances[tx.accountId] !== undefined) {
           balances[tx.accountId] += amount;
         }
@@ -116,6 +158,112 @@ export function calculateAccountBalances(
   }
 
   return balances;
+}
+
+export interface CreditCardLiabilitySummary {
+  /** Total open credit card debt across all cards + unassigned credit card expenses */
+  totalCardLiabilityCents: number;
+  /** Open balance per CreditCard.id (>= 0 cents) */
+  byCardId: Record<string, number>;
+  /** Credit-card liability NOT booked onto a CREDIT_CARD-type FinancialAccount (to avoid double counting) */
+  unbookedCardLiabilityCents: number;
+  /** Credit-card expenses with no creditCardId and not on a CREDIT_CARD account */
+  unassignedCardLiabilityCents: number;
+}
+
+/**
+ * Deterministic calculation of open credit card liabilities (faturas em aberto).
+ * Supports both modern unified EXPENSE(paymentMethod='CREDIT_CARD') and legacy CARD_PURCHASE,
+ * with or without dedicated CREDIT_CARD ledger accounts, guaranteeing zero double-counting.
+ */
+export function calculateCreditCardLiabilities(
+  accounts: FinancialAccount[],
+  creditCards: CreditCard[],
+  transactions: Transaction[]
+): CreditCardLiabilitySummary {
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const rawByCard: Record<string, number> = {};
+  const unbookedByBucket: Record<string, number> = {};
+
+  for (const card of creditCards) {
+    rawByCard[card.id] = 0;
+  }
+
+  // Include initial negative balance of legacy CREDIT_CARD accounts if linked to a card by name/institution
+  const findCardForLegacyAccount = (acc: FinancialAccount): CreditCard | undefined =>
+    creditCards.find(
+      (c) =>
+        c.name.toLowerCase() === acc.name.toLowerCase() ||
+        (c.institution.toLowerCase() === acc.institution.toLowerCase() &&
+          accountMap.get(c.linkedAccountId)?.ownership === acc.ownership)
+    );
+
+  for (const tx of transactions) {
+    if (tx.status === 'VOIDED') continue;
+    const acc = accountMap.get(tx.accountId);
+    const isLegacyCardAcc = acc?.type === 'CREDIT_CARD';
+
+    const resolvedCardId =
+      tx.creditCardId ||
+      (isLegacyCardAcc && acc ? findCardForLegacyAccount(acc)?.id : undefined);
+
+    if (isCreditCardExpense(tx)) {
+      if (resolvedCardId) {
+        rawByCard[resolvedCardId] = (rawByCard[resolvedCardId] ?? 0) + tx.amountCents;
+      }
+      if (!isLegacyCardAcc) {
+        const bucket = resolvedCardId || '__unassigned__';
+        unbookedByBucket[bucket] = (unbookedByBucket[bucket] ?? 0) + tx.amountCents;
+      }
+    } else if (tx.type === 'CARD_PAYMENT') {
+      const targetAcc = tx.targetAccountId ? accountMap.get(tx.targetAccountId) : undefined;
+      const targetIsLegacyCardAcc = targetAcc?.type === 'CREDIT_CARD';
+      const paymentCardId =
+        tx.creditCardId ||
+        (targetIsLegacyCardAcc && targetAcc ? findCardForLegacyAccount(targetAcc)?.id : undefined);
+
+      if (paymentCardId) {
+        rawByCard[paymentCardId] = (rawByCard[paymentCardId] ?? 0) - tx.amountCents;
+      }
+      if (!targetIsLegacyCardAcc) {
+        const bucket = paymentCardId || '__unassigned__';
+        unbookedByBucket[bucket] = (unbookedByBucket[bucket] ?? 0) - tx.amountCents;
+      }
+    } else if (tx.type === 'REFUND' && (tx.paymentMethod === 'CREDIT_CARD' || isLegacyCardAcc)) {
+      if (resolvedCardId) {
+        rawByCard[resolvedCardId] = (rawByCard[resolvedCardId] ?? 0) - tx.amountCents;
+      }
+      if (!isLegacyCardAcc) {
+        const bucket = resolvedCardId || '__unassigned__';
+        unbookedByBucket[bucket] = (unbookedByBucket[bucket] ?? 0) - tx.amountCents;
+      }
+    }
+  }
+
+  const byCardId: Record<string, number> = {};
+  let totalFromCards = 0;
+  for (const [cardId, netCents] of Object.entries(rawByCard)) {
+    const clamped = Math.max(0, netCents);
+    byCardId[cardId] = clamped;
+    totalFromCards += clamped;
+  }
+
+  let unbookedCardLiabilityCents = 0;
+  let unassignedCardLiabilityCents = 0;
+  for (const [bucket, netCents] of Object.entries(unbookedByBucket)) {
+    const clamped = Math.max(0, netCents);
+    unbookedCardLiabilityCents += clamped;
+    if (bucket === '__unassigned__') {
+      unassignedCardLiabilityCents = clamped;
+    }
+  }
+
+  return {
+    totalCardLiabilityCents: totalFromCards + unassignedCardLiabilityCents,
+    byCardId,
+    unbookedCardLiabilityCents,
+    unassignedCardLiabilityCents,
+  };
 }
 
 export interface CashFlowReport {
@@ -203,12 +351,14 @@ export interface NetWorthSummary {
 export function calculateNetWorth(
   accounts: FinancialAccount[],
   transactions: Transaction[],
-  investments: InvestmentAsset[]
+  investments: InvestmentAsset[],
+  creditCards: CreditCard[] = []
 ): NetWorthSummary {
   const balances = calculateAccountBalances(accounts, transactions);
+  const cardLiabilities = calculateCreditCardLiabilities(accounts, creditCards, transactions);
 
   let liquidAssetsCents = 0;
-  let totalLiabilitiesCents = 0;
+  let totalLiabilitiesCents = cardLiabilities.unbookedCardLiabilityCents;
 
   for (const acc of accounts) {
     const bal = balances[acc.id] ?? 0;

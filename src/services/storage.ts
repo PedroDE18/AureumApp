@@ -19,6 +19,7 @@ import {
   InvestmentEngineSettings,
   MonthlyDividendRecord,
   InvestmentSaleRecord,
+  FrictionFeedbackItem,
 } from '../types';
 
 export interface AppState {
@@ -35,6 +36,7 @@ export interface AppState {
   goals: SavingsGoal[];
   googleSettings: GoogleIntegrationSettings;
   userProfile: UserProfile;
+  feedbackItems: FrictionFeedbackItem[];
 }
 
 const STORAGE_KEY = 'aureum_state_v4';
@@ -72,6 +74,7 @@ function buildInitialSeedData(): AppState {
         initialBalanceCents: 1245000,
         color: '#52525B',
         isActive: true,
+        isDefault: true,
         notes: 'Conta de movimentação pessoal diária e reserva imediata (100% CDI)',
         yieldConfig: {
           type: 'CDI',
@@ -804,6 +807,7 @@ function buildInitialSeedData(): AppState {
         lastRefreshTimestamp: nowIso,
       },
     },
+    feedbackItems: [],
   };
 }
 
@@ -889,6 +893,7 @@ export class StorageService {
       googleSettings: parsed.googleSettings
         ? { ...defaults.googleSettings, ...parsed.googleSettings }
         : defaults.googleSettings,
+      feedbackItems: Array.isArray(parsed.feedbackItems) ? parsed.feedbackItems : [],
     };
   }
 
@@ -923,6 +928,7 @@ export class StorageService {
         connectedAccountEmail: null,
         lastSyncTimestamp: null,
       },
+      feedbackItems: [],
     };
   }
 

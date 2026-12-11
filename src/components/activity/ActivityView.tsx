@@ -1,25 +1,39 @@
 import React, { useState, useMemo } from 'react';
 import {
   Search,
-  Filter,
   ArrowDownLeft,
   ArrowUpRight,
   ArrowRightLeft,
-  CreditCard,
   Ban,
-  CheckCircle2,
-  FileSpreadsheet,
   Download,
+  Plus,
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
-import { Transaction, TransactionType } from '../../types';
-import { formatCurrency } from '../../domain/financial';
+import { PaymentMethod, Transaction } from '../../types';
+import { formatCurrency, isCreditCardExpense } from '../../domain/financial';
 
 interface ActivityViewProps {
   state: AppState;
   onVoidTransaction: (id: string) => void;
   onOpenQuickAdd: () => void;
 }
+
+const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  PIX: 'Pix',
+  CREDIT_CARD: 'Cartão de Crédito',
+  DEBIT_CARD: 'Débito',
+  BOLETO: 'Boleto',
+  TRANSFER: 'Transferência',
+  CASH: 'Dinheiro',
+  OTHER: 'Outro',
+};
+
+const STATUS_LABELS: Record<Transaction['status'], string> = {
+  POSTED: 'Efetivado',
+  PENDING: 'Pendente',
+  VOIDED: 'Estornado',
+  RECONCILED: 'Conciliado',
+};
 
 export const ActivityView: React.FC<ActivityViewProps> = ({
   state,
@@ -39,37 +53,40 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
   }, [state.transactions]);
 
   const filteredTransactions = useMemo(() => {
-    return state.transactions.filter((tx) => {
-      // Search text
-      if (searchTerm) {
-        const term = searchTerm.toLowerCase();
-        const matchesDesc = tx.description.toLowerCase().includes(term);
-        const matchesCat = tx.category.toLowerCase().includes(term);
-        const matchesMerchant = tx.merchantOrSource?.toLowerCase().includes(term);
-        if (!matchesDesc && !matchesCat && !matchesMerchant) return false;
-      }
-
-      // Filter by type
-      if (selectedType !== 'ALL' && tx.type !== selectedType) return false;
-
-      // Filter by account
-      if (selectedAccount !== 'ALL' && tx.accountId !== selectedAccount) return false;
-
-      // Filter by category
-      if (selectedCategory !== 'ALL' && tx.category !== selectedCategory) return false;
-
-      return true;
-    }).sort((a, b) => b.date.localeCompare(a.date));
+    return state.transactions
+      .filter((tx) => {
+        if (searchTerm) {
+          const term = searchTerm.toLowerCase();
+          const matchesDesc = tx.description.toLowerCase().includes(term);
+          const matchesCat = tx.category.toLowerCase().includes(term);
+          const matchesMerchant = tx.merchantOrSource?.toLowerCase().includes(term);
+          if (!matchesDesc && !matchesCat && !matchesMerchant) return false;
+        }
+        if (selectedType !== 'ALL') {
+          if (selectedType === 'CREDIT_CARD') {
+            if (!isCreditCardExpense(tx)) return false;
+          } else if (selectedType === 'EXPENSE') {
+            if (tx.type !== 'EXPENSE' && tx.type !== 'CARD_PURCHASE' && tx.type !== 'FEE') {
+              return false;
+            }
+          } else if (tx.type !== selectedType) {
+            return false;
+          }
+        }
+        if (selectedAccount !== 'ALL' && tx.accountId !== selectedAccount) return false;
+        if (selectedCategory !== 'ALL' && tx.category !== selectedCategory) return false;
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
   }, [state.transactions, searchTerm, selectedType, selectedAccount, selectedCategory]);
 
-  // Aggregate stats for filtered set
   const stats = useMemo(() => {
     let inflowCents = 0;
     let outflowCents = 0;
 
     filteredTransactions.forEach((tx) => {
       if (tx.status === 'VOIDED') return;
-      if (tx.type === 'INCOME' || tx.type === 'REFUND') {
+      if (tx.type === 'INCOME' || tx.type === 'REFUND' || tx.type === 'DIVIDEND') {
         inflowCents += tx.amountCents;
       } else if (tx.type === 'EXPENSE' || tx.type === 'CARD_PURCHASE' || tx.type === 'FEE') {
         outflowCents += tx.amountCents;
@@ -97,7 +114,9 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
       tx.status,
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const csvContent =
+      'data:text/csv;charset=utf-8,' +
+      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
@@ -108,87 +127,105 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 pb-20 md:pb-8">
-      {/* 1. Header & Summary Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-6 pb-24 md:pb-8 animate-swiss">
+      {/* 1. Header & Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-black text-white tracking-tight">Extrato & Lançamentos</h1>
-          <p className="text-xs text-neutral-400 mt-1">
-            Livro-razão financeiro com registros auditáveis e idempotentes
+          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5]">
+            Extrato
+          </h1>
+          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-1 font-mono">
+            {stats.count} {stats.count === 1 ? 'lançamento' : 'lançamentos'}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={handleExportCSV}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#14171d] border border-[#252a34] text-xs font-semibold text-neutral-300 hover:text-white transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F0F0EC] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Exportar CSV</span>
           </button>
           <button
+            type="button"
             onClick={onOpenQuickAdd}
-            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-lg shadow-indigo-600/25 transition-all cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-xs font-semibold transition-colors cursor-pointer"
           >
-            + Novo Lançamento
+            <Plus className="w-3.5 h-3.5" />
+            <span>Novo Lançamento</span>
           </button>
         </div>
       </div>
 
-      {/* Aggregate Cards */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="bg-[#0e1014] border border-[#1e2229] p-3.5 rounded-2xl">
-          <span className="text-[10px] uppercase font-bold text-neutral-400 block">Total Entradas</span>
-          <span className="text-sm sm:text-lg font-bold text-emerald-400 tabular-nums">
+      {/* Aggregate Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] p-4 rounded-xl">
+          <span className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] block">
+            Entradas
+          </span>
+          <span className="text-lg sm:text-xl font-semibold text-[#166534] dark:text-[#4ADE80] font-mono tabular-nums mt-1 block">
             {formatCurrency(stats.inflowCents)}
           </span>
         </div>
-        <div className="bg-[#0e1014] border border-[#1e2229] p-3.5 rounded-2xl">
-          <span className="text-[10px] uppercase font-bold text-neutral-400 block">Total Saídas</span>
-          <span className="text-sm sm:text-lg font-bold text-rose-400 tabular-nums">
+        <div className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] p-4 rounded-xl">
+          <span className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] block">
+            Saídas
+          </span>
+          <span className="text-lg sm:text-xl font-semibold text-[#991B1B] dark:text-[#F87171] font-mono tabular-nums mt-1 block">
             {formatCurrency(stats.outflowCents)}
           </span>
         </div>
-        <div className="bg-[#0e1014] border border-[#1e2229] p-3.5 rounded-2xl">
-          <span className="text-[10px] uppercase font-bold text-neutral-400 block">Saldo Líquido</span>
-          <span className={`text-sm sm:text-lg font-bold tabular-nums ${stats.netCents >= 0 ? 'text-indigo-300' : 'text-rose-400'}`}>
+        <div className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] p-4 rounded-xl">
+          <span className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] block">
+            Resultado Líquido
+          </span>
+          <span
+            className={`text-lg sm:text-xl font-semibold font-mono tabular-nums mt-1 block ${
+              stats.netCents >= 0
+                ? 'text-[#111111] dark:text-[#F5F5F5]'
+                : 'text-[#991B1B] dark:text-[#F87171]'
+            }`}
+          >
             {formatCurrency(stats.netCents)}
           </span>
         </div>
       </div>
 
       {/* 2. Filters & Search */}
-      <div className="p-4 rounded-2xl bg-[#0f1115] border border-[#1e222a] space-y-3">
+      <div className="p-4 rounded-xl bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] space-y-3">
         <div className="relative">
-          <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
+          <Search className="w-4 h-4 text-[#6E6E73] dark:text-[#8E8E93] absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Buscar por descrição, estabelecimento, hospital ou tag..."
+            placeholder="Buscar por descrição, estabelecimento, hospital ou categoria..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-[#15181f] border border-[#272d38] rounded-xl pl-9 pr-4 py-2 text-xs sm:text-sm text-white placeholder-neutral-400 focus:outline-none focus:border-indigo-500"
+            className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] rounded-lg pl-9 pr-4 py-2 text-xs sm:text-sm text-[#111111] dark:text-[#F5F5F5] placeholder-[#98989D] dark:placeholder-[#636366] focus:outline-none focus:border-[#111111] dark:focus:border-[#F5F5F5]"
           />
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          {/* Type */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <select
+            aria-label="Filtrar por tipo"
             value={selectedType}
             onChange={(e) => setSelectedType(e.target.value)}
-            className="bg-[#15181f] border border-[#272d38] rounded-xl px-2.5 py-1.5 text-xs text-neutral-300 focus:outline-none focus:border-indigo-500 cursor-pointer"
+            className="bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] rounded-lg px-2.5 py-2 text-xs text-[#111111] dark:text-[#F5F5F5] focus:outline-none focus:border-[#111111] dark:focus:border-[#F5F5F5] cursor-pointer"
           >
             <option value="ALL">Todos os Tipos</option>
-            <option value="EXPENSE">Despesa</option>
+            <option value="EXPENSE">Despesas (todas)</option>
+            <option value="CREDIT_CARD">Despesas no Cartão de Crédito</option>
             <option value="INCOME">Receita / Plantão</option>
-            <option value="CARD_PURCHASE">Cartão de Crédito</option>
             <option value="TRANSFER">Transferência</option>
+            <option value="CARD_PAYMENT">Pagamento de Fatura</option>
           </select>
 
-          {/* Account */}
           <select
+            aria-label="Filtrar por conta"
             value={selectedAccount}
             onChange={(e) => setSelectedAccount(e.target.value)}
-            className="bg-[#15181f] border border-[#272d38] rounded-xl px-2.5 py-1.5 text-xs text-neutral-300 focus:outline-none focus:border-indigo-500 cursor-pointer"
+            className="bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] rounded-lg px-2.5 py-2 text-xs text-[#111111] dark:text-[#F5F5F5] focus:outline-none focus:border-[#111111] dark:focus:border-[#F5F5F5] cursor-pointer"
           >
             <option value="ALL">Todas as Contas</option>
             {state.accounts.map((a) => (
@@ -198,11 +235,11 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
             ))}
           </select>
 
-          {/* Category */}
           <select
+            aria-label="Filtrar por categoria"
             value={selectedCategory}
             onChange={(e) => setSelectedCategory(e.target.value)}
-            className="bg-[#15181f] border border-[#272d38] rounded-xl px-2.5 py-1.5 text-xs text-neutral-300 focus:outline-none focus:border-indigo-500 cursor-pointer"
+            className="bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] rounded-lg px-2.5 py-2 text-xs text-[#111111] dark:text-[#F5F5F5] focus:outline-none focus:border-[#111111] dark:focus:border-[#F5F5F5] cursor-pointer"
           >
             <option value="ALL">Todas as Categorias</option>
             {categories.map((c) => (
@@ -214,37 +251,39 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
         </div>
       </div>
 
-      {/* 3. Transaction Ledger Table / Cards */}
-      <div className="bg-[#0e1014] border border-[#1e2229] rounded-3xl overflow-hidden shadow-xl">
-        <div className="divide-y divide-[#181c23]">
+      {/* 3. Transaction Ledger List */}
+      <div className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl overflow-hidden">
+        <div className="divide-y divide-[#E5E5E0] dark:divide-[#222225]">
           {filteredTransactions.length === 0 ? (
-            <div className="p-12 text-center text-neutral-400">
+            <div className="p-12 text-center text-[#6E6E73] dark:text-[#8E8E93]">
               <p className="text-sm">Nenhum lançamento encontrado para os filtros selecionados.</p>
             </div>
           ) : (
             filteredTransactions.map((tx) => {
-              const isPositive = tx.type === 'INCOME' || tx.type === 'REFUND';
+              const isPositive =
+                tx.type === 'INCOME' || tx.type === 'REFUND' || tx.type === 'DIVIDEND';
               const isVoided = tx.status === 'VOIDED';
               const account = state.accounts.find((a) => a.id === tx.accountId);
 
               return (
-                <div
+                <button
                   key={tx.id}
+                  type="button"
                   onClick={() => setSelectedTx(tx)}
-                  className={`p-4 flex items-center justify-between hover:bg-[#13161c] transition-colors cursor-pointer ${
-                    isVoided ? 'opacity-40 line-through' : ''
+                  className={`w-full text-left p-4 flex items-center justify-between gap-3 hover:bg-[#F7F7F5] dark:hover:bg-[#161618] transition-colors cursor-pointer ${
+                    isVoided ? 'opacity-45 line-through' : ''
                   }`}
                 >
-                  <div className="flex items-center gap-3.5">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     <div
-                      className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 border ${
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
                         isVoided
-                          ? 'bg-[#181b22] border-[#252a35] text-neutral-400'
+                          ? 'bg-[#F0F0EC] dark:bg-[#18181B] border-[#E5E5E0] dark:border-[#27272A] text-[#6E6E73]'
                           : isPositive
-                          ? 'bg-emerald-950/60 border-emerald-800/40 text-emerald-400'
+                          ? 'bg-[#DCFCE7]/60 dark:bg-[#14532D]/25 border-[#16A34A]/30 text-[#166534] dark:text-[#4ADE80]'
                           : tx.type === 'TRANSFER'
-                          ? 'bg-cyan-950/60 border-cyan-800/40 text-cyan-400'
-                          : 'bg-[#161922] border-[#252b39] text-neutral-300'
+                          ? 'bg-[#F0F0EC] dark:bg-[#18181B] border-[#D4D4CE] dark:border-[#2E2E33] text-[#6E6E73] dark:text-[#A1A1AA]'
+                          : 'bg-[#F7F7F5] dark:bg-[#18181B] border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]'
                       }`}
                     >
                       {tx.type === 'TRANSFER' ? (
@@ -256,43 +295,43 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
                       )}
                     </div>
 
-                    <div>
-                      <div className="text-sm font-semibold text-neutral-100 flex items-center gap-2">
-                        <span>{tx.description}</span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#111111] dark:text-[#F5F5F5] flex items-center gap-2 truncate">
+                        <span className="truncate">{tx.description}</span>
                         {isVoided && (
-                          <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800/40 font-mono no-underline">
+                          <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-[#FEF2F2] dark:bg-[#2A1215] text-[#991B1B] dark:text-[#FCA5A5] border border-[#DC2626]/30 font-mono no-underline shrink-0">
                             Estornado
                           </span>
                         )}
                       </div>
 
-                      <div className="text-xs text-neutral-400 flex items-center gap-2 mt-0.5">
-                        <span className="text-neutral-400">{tx.category}</span>
-                        <span>•</span>
-                        <span className="text-neutral-400">{account?.name || 'Conta'}</span>
-                        <span>•</span>
-                        <span>{tx.date.split('-').reverse().join('/')}</span>
+                      <div className="text-xs text-[#6E6E73] dark:text-[#8E8E93] flex items-center gap-1.5 mt-0.5 truncate">
+                        <span>{tx.category}</span>
+                        <span>·</span>
+                        <span>{account?.name || 'Conta'}</span>
+                        <span>·</span>
+                        <span className="font-mono">{tx.date.split('-').reverse().join('/')}</span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <span
-                      className={`text-sm font-bold tabular-nums block ${
+                      className={`text-sm font-semibold font-mono tabular-nums block ${
                         isVoided
-                          ? 'text-neutral-400'
+                          ? 'text-[#6E6E73] dark:text-[#8E8E93]'
                           : isPositive
-                          ? 'text-emerald-400'
-                          : 'text-neutral-100'
+                          ? 'text-[#166534] dark:text-[#4ADE80]'
+                          : 'text-[#111111] dark:text-[#F5F5F5]'
                       }`}
                     >
                       {isPositive ? '+' : '-'} {formatCurrency(tx.amountCents)}
                     </span>
-                    <span className="text-[10px] text-neutral-400 uppercase font-mono">
-                      {tx.paymentMethod}
+                    <span className="text-[10px] text-[#6E6E73] dark:text-[#8E8E93] font-mono">
+                      {PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod}
                     </span>
                   </div>
-                </div>
+                </button>
               );
             })
           )}
@@ -301,54 +340,67 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
 
       {/* Transaction Detail & Void Modal */}
       {selectedTx && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-[#0e1115] border border-[#252a34] rounded-2xl p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#1f242e]">
-              <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Detalhes do Lançamento"
+            className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
+              <h3 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
                 Detalhes do Lançamento
               </h3>
               <button
+                type="button"
                 onClick={() => setSelectedTx(null)}
-                className="text-neutral-400 hover:text-white text-xs cursor-pointer"
+                className="text-[#6E6E73] hover:text-[#111111] dark:hover:text-white text-xs font-medium cursor-pointer"
               >
                 Fechar
               </button>
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">ID Único</span>
-                <span className="font-mono text-neutral-200">{selectedTx.id}</span>
+              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">ID Único</span>
+                <span className="font-mono text-[#111111] dark:text-[#F5F5F5]">{selectedTx.id}</span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">Descrição</span>
-                <span className="font-semibold text-white">{selectedTx.description}</span>
+              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Descrição</span>
+                <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                  {selectedTx.description}
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">Valor</span>
-                <span className="font-bold text-white tabular-nums">
+              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Valor</span>
+                <span className="font-bold font-mono text-[#111111] dark:text-[#F5F5F5] tabular-nums">
                   {formatCurrency(selectedTx.amountCents)}
                 </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">Data</span>
-                <span className="text-neutral-200">{selectedTx.date.split('-').reverse().join('/')}</span>
+              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Data</span>
+                <span className="font-mono text-[#111111] dark:text-[#F5F5F5]">
+                  {selectedTx.date.split('-').reverse().join('/')}
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">Categoria</span>
-                <span className="text-neutral-200">{selectedTx.category}</span>
+              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Categoria</span>
+                <span className="text-[#111111] dark:text-[#F5F5F5]">{selectedTx.category}</span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">Forma de Pagamento</span>
-                <span className="text-neutral-200">{selectedTx.paymentMethod}</span>
+              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Forma de Pagamento</span>
+                <span className="text-[#111111] dark:text-[#F5F5F5]">
+                  {PAYMENT_LABELS[selectedTx.paymentMethod] || selectedTx.paymentMethod}
+                </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[#181c24]">
-                <span className="text-neutral-400">Status</span>
-                <span className="font-semibold text-indigo-400">{selectedTx.status}</span>
+              <div className="flex justify-between py-1.5">
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Status</span>
+                <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                  {STATUS_LABELS[selectedTx.status] || selectedTx.status}
+                </span>
               </div>
             </div>
 
-            {/* Void / Reversal Action (Preserving audit trail) */}
             {selectedTx.status !== 'VOIDED' && (
               <div className="pt-2">
                 <button
@@ -357,13 +409,13 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
                     onVoidTransaction(selectedTx.id);
                     setSelectedTx(null);
                   }}
-                  className="w-full py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/50 text-rose-300 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  className="w-full py-2.5 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-[#2A1215] dark:hover:bg-[#3B181C] border border-[#DC2626]/35 text-[#991B1B] dark:text-[#FCA5A5] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
                   <Ban className="w-4 h-4" />
                   <span>Estornar Lançamento (Preservar Histórico)</span>
                 </button>
-                <p className="text-[10px] text-neutral-400 text-center mt-1">
-                  O lançamento será marcado como estornado e excluído dos totais, sem deletar o histórico auditável.
+                <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] text-center mt-1.5">
+                  O lançamento será marcado como estornado e excluído dos totais, preservando a auditoria.
                 </p>
               </div>
             )}

@@ -3,25 +3,43 @@ import {
   Plus,
   Trash2,
   X,
+  Star,
+  CreditCard as CreditCardIcon,
+  Calendar,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
 import {
   calculateCashAccountsSummary,
+  calculateCreditCardLiabilities,
   formatCurrency,
+  getDefaultAccount,
   parseCurrencyToCents,
+  sortAccountsWithDefaultFirst,
 } from '../../domain/financial';
 import {
   FinancialAccount,
   AccountOwnership,
   AccountType,
   AccountYieldType,
+  CreditCard,
 } from '../../types';
 
 interface ContasViewProps {
   state: AppState;
   onOpenQuickAdd: () => void;
-  onAddAccount: (account: FinancialAccount) => void;
+  onAddAccount: (account: FinancialAccount, linkedCard?: CreditCard) => void;
   onRemoveAccount: (accountId: string) => void;
+  onSetDefaultAccount: (accountId: string) => void;
+  onAddCreditCard: (card: CreditCard) => void;
+  onRemoveCreditCard: (cardId: string) => void;
+  onPayCreditCardBill: (
+    card: CreditCard,
+    amountCents: number,
+    payingAccountId: string,
+    dateIso: string
+  ) => void;
 }
 
 export const ContasView: React.FC<ContasViewProps> = ({
@@ -29,10 +47,22 @@ export const ContasView: React.FC<ContasViewProps> = ({
   onOpenQuickAdd,
   onAddAccount,
   onRemoveAccount,
+  onSetDefaultAccount,
+  onAddCreditCard,
+  onRemoveCreditCard,
+  onPayCreditCardBill,
 }) => {
   const [filterOwnership, setFilterOwnership] = useState<'ALL' | AccountOwnership>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isAddCardModalOpen, setIsAddCardModalOpen] = useState(false);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [confirmRemoveCardId, setConfirmRemoveCardId] = useState<string | null>(null);
+
+  // Pay bill inline state
+  const [payingCardId, setPayingCardId] = useState<string | null>(null);
+  const [payAmountInput, setPayAmountInput] = useState('');
+  const [payAccountId, setPayAccountId] = useState('');
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   // New Account Form States
   const [name, setName] = useState('');
@@ -43,14 +73,49 @@ export const ContasView: React.FC<ContasViewProps> = ({
   const [yieldType, setYieldType] = useState<AccountYieldType>('CDI');
   const [yieldRateInput, setYieldRateInput] = useState('100');
   const [notes, setNotes] = useState('');
+  const [setAsDefault, setSetAsDefault] = useState(false);
+  const [includeLinkedCard, setIncludeLinkedCard] = useState(false);
+  const [linkedCardName, setLinkedCardName] = useState('');
+  const [linkedCardLimitInput, setLinkedCardLimitInput] = useState('');
+  const [linkedCardClosingDay, setLinkedCardClosingDay] = useState('25');
+  const [linkedCardDueDay, setLinkedCardDueDay] = useState('5');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const summary = calculateCashAccountsSummary(state.accounts, state.transactions);
+  // Standalone New Credit Card Form States
+  const [cardName, setCardName] = useState('');
+  const [cardLinkedAccountId, setCardLinkedAccountId] = useState('');
+  const [cardLimitInput, setCardLimitInput] = useState('');
+  const [cardClosingDay, setCardClosingDay] = useState('25');
+  const [cardDueDay, setCardDueDay] = useState('5');
+  const [cardFormError, setCardFormError] = useState<string | null>(null);
 
-  const filteredAccounts = summary.accountsWithBalances.filter((item) => {
-    if (filterOwnership === 'ALL') return true;
-    return item.account.ownership === filterOwnership;
-  });
+  const summary = calculateCashAccountsSummary(state.accounts, state.transactions);
+  const cardLiabilities = calculateCreditCardLiabilities(
+    state.accounts,
+    state.creditCards,
+    state.transactions
+  );
+  const bankAccounts = sortAccountsWithDefaultFirst(
+    state.accounts.filter((a) => a.type !== 'CREDIT_CARD')
+  );
+  const defaultAccount = getDefaultAccount(state.accounts);
+
+  const filteredAccounts = summary.accountsWithBalances
+    .filter((item) => {
+      if (filterOwnership === 'ALL') return true;
+      return item.account.ownership === filterOwnership;
+    })
+    .sort((a, b) => {
+      if (a.account.id === defaultAccount?.id) return -1;
+      if (b.account.id === defaultAccount?.id) return 1;
+      return 0;
+    });
+
+  const clampDay = (raw: string, fallback: number): number => {
+    const parsed = parseInt(raw, 10);
+    if (isNaN(parsed)) return fallback;
+    return Math.max(1, Math.min(31, parsed));
+  };
 
   const resetForm = () => {
     setName('');
@@ -61,7 +126,25 @@ export const ContasView: React.FC<ContasViewProps> = ({
     setYieldType('CDI');
     setYieldRateInput('100');
     setNotes('');
+    setSetAsDefault(bankAccounts.length === 0);
+    setIncludeLinkedCard(false);
+    setLinkedCardName('');
+    setLinkedCardLimitInput('');
+    setLinkedCardClosingDay('25');
+    setLinkedCardDueDay('5');
     setFormError(null);
+  };
+
+  const openAddCardModal = (preselectedAccountId?: string) => {
+    const targetAccId = preselectedAccountId || defaultAccount?.id || bankAccounts[0]?.id || '';
+    const targetAcc = bankAccounts.find((a) => a.id === targetAccId);
+    setCardLinkedAccountId(targetAccId);
+    setCardName(targetAcc ? `Cartão ${targetAcc.institution}` : '');
+    setCardLimitInput('');
+    setCardClosingDay('25');
+    setCardDueDay('5');
+    setCardFormError(null);
+    setIsAddCardModalOpen(true);
   };
 
   const handleCreateAccount = (e: React.FormEvent) => {
@@ -73,9 +156,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
     const initialBalanceCents = parseCurrencyToCents(initialBalanceInput);
     const parsedRate = parseFloat(yieldRateInput.replace(',', '.')) || 100;
+    const accountId = `acc_${Date.now()}`;
 
     const newAccount: FinancialAccount = {
-      id: `acc_${Date.now()}`,
+      id: accountId,
       name: name.trim(),
       institution: institution.trim(),
       type,
@@ -84,6 +168,7 @@ export const ContasView: React.FC<ContasViewProps> = ({
       initialBalanceCents,
       color: ownership === 'PJ' ? '#3F3F46' : '#52525B',
       isActive: true,
+      isDefault: setAsDefault || bankAccounts.length === 0,
       notes: notes.trim() || undefined,
       yieldConfig:
         yieldType !== 'NONE'
@@ -96,9 +181,70 @@ export const ContasView: React.FC<ContasViewProps> = ({
           : undefined,
     };
 
-    onAddAccount(newAccount);
+    let linkedCard: CreditCard | undefined;
+    if (includeLinkedCard) {
+      const closing = clampDay(linkedCardClosingDay, 25);
+      const due = clampDay(linkedCardDueDay, 5);
+      linkedCard = {
+        id: `cc_${Date.now()}`,
+        name: linkedCardName.trim() || `Cartão ${institution.trim()}`,
+        institution: institution.trim(),
+        creditLimitCents: parseCurrencyToCents(linkedCardLimitInput),
+        closingDay: closing,
+        dueDay: due,
+        linkedAccountId: accountId,
+        currency: state.userProfile?.currency || 'BRL',
+        color: ownership === 'PJ' ? '#3F3F46' : '#52525B',
+      };
+    }
+
+    onAddAccount(newAccount, linkedCard);
     resetForm();
     setIsAddModalOpen(false);
+  };
+
+  const handleCreateCard = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cardName.trim()) {
+      setCardFormError('Informe o nome do cartão.');
+      return;
+    }
+    const linkedAcc = bankAccounts.find((a) => a.id === cardLinkedAccountId);
+    if (!linkedAcc) {
+      setCardFormError('Selecione uma conta bancária associada.');
+      return;
+    }
+
+    const newCard: CreditCard = {
+      id: `cc_${Date.now()}`,
+      name: cardName.trim(),
+      institution: linkedAcc.institution,
+      creditLimitCents: parseCurrencyToCents(cardLimitInput),
+      closingDay: clampDay(cardClosingDay, 25),
+      dueDay: clampDay(cardDueDay, 5),
+      linkedAccountId: linkedAcc.id,
+      currency: linkedAcc.currency || 'BRL',
+      color: linkedAcc.ownership === 'PJ' ? '#3F3F46' : '#52525B',
+    };
+
+    onAddCreditCard(newCard);
+    setIsAddCardModalOpen(false);
+  };
+
+  const handleStartPayBill = (card: CreditCard) => {
+    const openBill = cardLiabilities.byCardId[card.id] ?? 0;
+    setPayingCardId(card.id);
+    setPayAmountInput(openBill > 0 ? (openBill / 100).toFixed(2).replace('.', ',') : '');
+    setPayAccountId(card.linkedAccountId || defaultAccount?.id || bankAccounts[0]?.id || '');
+    setPayDate(new Date().toISOString().slice(0, 10));
+  };
+
+  const handleConfirmPayBill = (e: React.FormEvent, card: CreditCard) => {
+    e.preventDefault();
+    const amountCents = parseCurrencyToCents(payAmountInput);
+    if (amountCents <= 0 || !payAccountId) return;
+    onPayCreditCardBill(card, amountCents, payAccountId, payDate);
+    setPayingCardId(null);
   };
 
   return (
@@ -107,11 +253,11 @@ export const ContasView: React.FC<ContasViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-editorial text-2xl sm:text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5]">
-            Dinheiro em Conta
+            Dinheiro em Conta & Cartões
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenQuickAdd}
@@ -119,6 +265,16 @@ export const ContasView: React.FC<ContasViewProps> = ({
           >
             Movimentação
           </button>
+          {bankAccounts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openAddCardModal()}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F0F0EC] dark:hover:bg-[#18181B] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <CreditCardIcon className="w-3.5 h-3.5" />
+              <span>Novo Cartão</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -143,7 +299,8 @@ export const ContasView: React.FC<ContasViewProps> = ({
             {formatCurrency(summary.totalCashCents)}
           </div>
           <span className="text-xs text-[#98989D] dark:text-[#636366] mt-1 block">
-            {summary.accountsWithBalances.length} contas ativas
+            {summary.accountsWithBalances.length}{' '}
+            {summary.accountsWithBalances.length === 1 ? 'conta ativa' : 'contas ativas'}
           </span>
         </div>
 
@@ -173,13 +330,20 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
         <div className="p-5 rounded-xl bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225]">
           <span className="text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] block">
-            Rendimento CDI Mês
+            Faturas em Aberto (Passivos)
           </span>
-          <div className="text-xl sm:text-2xl font-semibold text-[#166534] dark:text-[#4ADE80] font-mono tabular-nums mt-2">
-            +{formatCurrency(summary.totalAccruedYieldCents)}
+          <div
+            className={`text-xl sm:text-2xl font-semibold font-mono tabular-nums mt-2 ${
+              cardLiabilities.totalCardLiabilityCents > 0
+                ? 'text-[#991B1B] dark:text-[#F87171]'
+                : 'text-[#111111] dark:text-[#F5F5F5]'
+            }`}
+          >
+            {formatCurrency(cardLiabilities.totalCardLiabilityCents)}
           </div>
           <span className="text-xs text-[#98989D] dark:text-[#636366] mt-1 block">
-            Remuneração em conta
+            {state.creditCards.length}{' '}
+            {state.creditCards.length === 1 ? 'cartão associado' : 'cartões associados'}
           </span>
         </div>
       </div>
@@ -245,18 +409,34 @@ export const ContasView: React.FC<ContasViewProps> = ({
             const yieldConfig = account.yieldConfig;
             const hasYield = yieldConfig && yieldConfig.type !== 'NONE';
             const isConfirming = confirmRemoveId === account.id;
+            const isDefault = defaultAccount?.id === account.id;
+            const linkedCards = state.creditCards.filter(
+              (c) => c.linkedAccountId === account.id
+            );
 
             return (
               <div
                 key={account.id}
-                className="p-6 rounded-xl bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] flex flex-col justify-between space-y-5"
+                className={`p-6 rounded-xl bg-white dark:bg-[#0F0F10] border flex flex-col justify-between space-y-5 transition-colors ${
+                  isDefault
+                    ? 'border-[#111111]/45 dark:border-[#F5F5F5]/45'
+                    : 'border-[#E5E5E0] dark:border-[#222225]'
+                }`}
               >
                 {/* Header */}
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
-                      {account.name}
-                    </h3>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                        {account.name}
+                      </h3>
+                      {isDefault && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-[10px] font-semibold uppercase tracking-wide">
+                          <Star className="w-2.5 h-2.5 fill-current" />
+                          Padrão
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5 flex items-center gap-1.5">
                       <span>{account.institution}</span>
                       <span aria-hidden="true">·</span>
@@ -266,36 +446,50 @@ export const ContasView: React.FC<ContasViewProps> = ({
                     </div>
                   </div>
 
-                  {isConfirming ? (
-                    <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!isDefault && !isConfirming && (
                       <button
                         type="button"
-                        onClick={() => {
-                          onRemoveAccount(account.id);
-                          setConfirmRemoveId(null);
-                        }}
-                        className="px-2.5 py-1 rounded-md bg-[#991B1B] text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                        onClick={() => onSetDefaultAccount(account.id)}
+                        title="Definir como conta padrão para novos lançamentos"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
                       >
-                        Confirmar
+                        <Star className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Definir padrão</span>
                       </button>
+                    )}
+
+                    {isConfirming ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveAccount(account.id);
+                            setConfirmRemoveId(null);
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-[#991B1B] text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                        >
+                          Confirmar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveId(null)}
+                          className="px-2 py-1 rounded-md text-[#6E6E73] hover:text-[#111111] dark:hover:text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => setConfirmRemoveId(null)}
-                        className="px-2 py-1 rounded-md text-[#6E6E73] hover:text-[#111111] dark:hover:text-white text-[11px] font-medium cursor-pointer"
+                        onClick={() => setConfirmRemoveId(account.id)}
+                        aria-label={`Remover conta ${account.name}`}
+                        className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
                       >
-                        Cancelar
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRemoveId(account.id)}
-                      aria-label={`Remover conta ${account.name}`}
-                      className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                    )}
+                  </div>
                 </div>
 
                 {/* Balance */}
@@ -308,8 +502,44 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   </div>
                 </div>
 
+                {/* Associated Credit Cards Preview */}
+                {linkedCards.length > 0 && (
+                  <div className="space-y-1.5">
+                    {linkedCards.map((card) => {
+                      const billCents = cardLiabilities.byCardId[card.id] ?? 0;
+                      return (
+                        <div
+                          key={card.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225] text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <CreditCardIcon className="w-3.5 h-3.5 text-[#6E6E73] dark:text-[#8E8E93] shrink-0" />
+                            <div className="min-w-0">
+                              <span className="font-medium text-[#111111] dark:text-[#F5F5F5] block truncate">
+                                {card.name}
+                              </span>
+                              <span className="text-[10px] font-mono text-[#6E6E73] dark:text-[#8E8E93]">
+                                Fecha dia {card.closingDay} · Vence dia {card.dueDay}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`font-mono font-semibold tabular-nums shrink-0 ${
+                              billCents > 0
+                                ? 'text-[#991B1B] dark:text-[#F87171]'
+                                : 'text-[#6E6E73] dark:text-[#8E8E93]'
+                            }`}
+                          >
+                            {formatCurrency(billCents)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {/* Yield Footer */}
-                <div className="pt-4 border-t border-[#E5E5E0] dark:border-[#222225] flex items-center justify-between text-xs">
+                <div className="pt-4 border-t border-[#E5E5E0] dark:border-[#222225] flex items-center justify-between gap-2 text-xs">
                   {hasYield ? (
                     <>
                       <div className="text-[#6E6E73] dark:text-[#8E8E93]">
@@ -330,9 +560,18 @@ export const ContasView: React.FC<ContasViewProps> = ({
                       </div>
                     </>
                   ) : (
-                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">
-                      Conta operacional sem remuneração automática
-                    </span>
+                    <div className="flex items-center justify-between w-full gap-2">
+                      <span className="text-[#6E6E73] dark:text-[#8E8E93]">
+                        Conta operacional sem remuneração
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openAddCardModal(account.id)}
+                        className="text-[11px] font-medium text-[#111111] dark:text-[#F5F5F5] hover:underline whitespace-nowrap cursor-pointer"
+                      >
+                        + Cartão
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -341,10 +580,274 @@ export const ContasView: React.FC<ContasViewProps> = ({
         </div>
       )}
 
-      {/* Add Bank Account Modal */}
+      {/* ================================================================= */}
+      {/* CREDIT CARDS & OPEN LIABILITIES (PASSIVOS) SECTION                 */}
+      {/* ================================================================= */}
+      <section className="space-y-4 pt-2">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
+          <div>
+            <h2 className="font-editorial text-xl font-semibold text-[#111111] dark:text-[#F5F5F5]">
+              Cartões de Crédito & Passivos
+            </h2>
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
+              Compras no crédito somam nos Passivos sem debitar a conta até o pagamento da fatura
+            </p>
+          </div>
+          {bankAccounts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openAddCardModal()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E5E0] dark:border-[#222225] bg-white dark:bg-[#0F0F10] text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Associar Cartão</span>
+            </button>
+          )}
+        </div>
+
+        {state.creditCards.length === 0 ? (
+          <div className="p-8 rounded-xl bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] text-center space-y-3">
+            <CreditCardIcon className="w-6 h-6 mx-auto text-[#98989D]" />
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+              Nenhum cartão de crédito associado ainda. Associe um cartão a uma conta para controlar
+              fechamento, vencimento e faturas nos Passivos.
+            </p>
+            {bankAccounts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => openAddCardModal()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Cadastrar Cartão</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {state.creditCards.map((card) => {
+              const linkedAcc = state.accounts.find((a) => a.id === card.linkedAccountId);
+              const openBillCents = cardLiabilities.byCardId[card.id] ?? 0;
+              const limitPct =
+                card.creditLimitCents > 0
+                  ? Math.min(100, Math.round((openBillCents / card.creditLimitCents) * 100))
+                  : 0;
+              const isPaying = payingCardId === card.id;
+              const isConfirmingRemove = confirmRemoveCardId === card.id;
+
+              return (
+                <div
+                  key={card.id}
+                  className="p-5 rounded-xl bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] space-y-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-[#111111] dark:text-[#F5F5F5] flex items-center gap-2">
+                        <CreditCardIcon className="w-4 h-4 text-[#6E6E73] dark:text-[#8E8E93] shrink-0" />
+                        <span className="truncate">{card.name}</span>
+                      </h3>
+                      <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
+                        Conta: {linkedAcc ? `${linkedAcc.name} (${linkedAcc.ownership})` : card.institution}
+                      </p>
+                    </div>
+
+                    {isConfirmingRemove ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveCreditCard(card.id);
+                            setConfirmRemoveCardId(null);
+                          }}
+                          className="px-2 py-1 rounded bg-[#991B1B] text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveCardId(null)}
+                          className="px-2 py-1 text-[11px] text-[#6E6E73] cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveCardId(card.id)}
+                        aria-label={`Remover cartão ${card.name}`}
+                        className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Open Bill + Dates */}
+                  <div className="flex items-end justify-between gap-4">
+                    <div>
+                      <span className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] block">
+                        Fatura em Aberto (Passivo)
+                      </span>
+                      <span
+                        className={`text-2xl font-semibold font-mono tabular-nums mt-0.5 block ${
+                          openBillCents > 0
+                            ? 'text-[#991B1B] dark:text-[#F87171]'
+                            : 'text-[#111111] dark:text-[#F5F5F5]'
+                        }`}
+                      >
+                        {formatCurrency(openBillCents)}
+                      </span>
+                    </div>
+
+                    <div className="text-right text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93] space-y-0.5">
+                      <div className="inline-flex items-center gap-1">
+                        <Calendar className="w-3 h-3" />
+                        <span>Fecha dia {card.closingDay}</span>
+                      </div>
+                      <div className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                        Vence dia {card.dueDay}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Limit Progress */}
+                  {card.creditLimitCents > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-[#6E6E73] dark:text-[#8E8E93] font-mono tabular-nums">
+                        <span>Limite {formatCurrency(card.creditLimitCents)}</span>
+                        <span>{limitPct}%</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-[#EBEBE6] dark:bg-[#1F1F23] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            limitPct >= 85
+                              ? 'bg-[#991B1B] dark:bg-[#F87171]'
+                              : 'bg-[#111111] dark:bg-[#F5F5F5]'
+                          }`}
+                          style={{ width: `${limitPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Pay Bill Action or Inline Form */}
+                  {isPaying ? (
+                    <form
+                      onSubmit={(e) => handleConfirmPayBill(e, card)}
+                      className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] space-y-2.5"
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                            Valor Pago (R$)
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={payAmountInput}
+                            onChange={(e) => setPayAmountInput(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                            Data Pagamento
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={payDate}
+                            onChange={(e) => setPayDate(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                          Conta Pagadora
+                        </label>
+                        <select
+                          value={payAccountId}
+                          onChange={(e) => setPayAccountId(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#111111] dark:text-[#F5F5F5]"
+                        >
+                          {bankAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} ({acc.ownership})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPayingCardId(null)}
+                          className="flex-1 py-1.5 rounded-lg border border-[#E5E5E0] dark:border-[#222225] text-xs text-[#6E6E73] dark:text-[#8E8E93] cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="submit"
+                          className="flex-1 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                        >
+                          Quitar Fatura
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] flex items-center justify-between">
+                      <span className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                        {openBillCents > 0
+                          ? 'Quitação liquida passivo sem duplicar despesa'
+                          : 'Fatura zerada'}
+                      </span>
+                      {openBillCents > 0 && bankAccounts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleStartPayBill(card)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-[11px] font-semibold cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Pagar Fatura</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Unassigned credit card expenses reconciliation notice */}
+        {cardLiabilities.unassignedCardLiabilityCents > 0 && (
+          <div className="p-4 rounded-xl bg-[#FEF3C7]/40 dark:bg-[#291E08]/40 border border-[#F59E0B]/30 flex items-start justify-between gap-4 text-xs">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-[#92400E] dark:text-[#FBBF24] shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                  Despesas no crédito sem cartão vinculado:{' '}
+                  <span className="font-mono">
+                    {formatCurrency(cardLiabilities.unassignedCardLiabilityCents)}
+                  </span>
+                </p>
+                <p className="text-[#6E6E73] dark:text-[#A1A1AA] mt-0.5">
+                  Este valor já está contabilizado nos seus Passivos consolidados. Cadastre um
+                  cartão acima para acompanhar fechamento e vencimento nos próximos lançamentos.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================= */}
+      {/* ADD BANK ACCOUNT MODAL (WITH OPTIONAL LINKED CREDIT CARD)          */}
+      {/* ================================================================= */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="w-full max-w-lg bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
               <h2 className="font-editorial text-lg font-semibold text-[#111111] dark:text-[#F5F5F5]">
                 Nova Conta Bancária
@@ -366,7 +869,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="acc-name" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="acc-name"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Nome da Conta
                   </label>
                   <input
@@ -381,7 +887,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="acc-inst" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="acc-inst"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Instituição
                   </label>
                   <input
@@ -398,7 +907,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="acc-ownership" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="acc-ownership"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Titularidade
                   </label>
                   <select
@@ -413,7 +925,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="acc-type" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="acc-type"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Tipo
                   </label>
                   <select
@@ -432,7 +947,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label htmlFor="acc-balance" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="acc-balance"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Saldo Inicial (R$)
                   </label>
                   <input
@@ -446,7 +964,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="acc-yield-type" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="acc-yield-type"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Rendimento
                   </label>
                   <select
@@ -463,7 +984,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
                 {yieldType !== 'NONE' && (
                   <div>
-                    <label htmlFor="acc-yield-rate" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                    <label
+                      htmlFor="acc-yield-rate"
+                      className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                    >
                       Taxa (% {yieldType})
                     </label>
                     <input
@@ -478,8 +1002,114 @@ export const ContasView: React.FC<ContasViewProps> = ({
                 )}
               </div>
 
+              {/* Default Account Checkbox */}
+              <label className="flex items-center gap-2.5 text-xs text-[#111111] dark:text-[#F5F5F5] cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={setAsDefault}
+                  onChange={(e) => setSetAsDefault(e.target.checked)}
+                  className="rounded border-[#D4D4CE] dark:border-[#3F3F46] accent-[#111111] dark:accent-[#F5F5F5]"
+                />
+                <span>Definir como conta padrão (sugerida primeiro nos lançamentos)</span>
+              </label>
+
+              {/* Optional Associated Credit Card Block */}
+              <div className="p-3.5 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225] space-y-3">
+                <label className="flex items-center gap-2.5 text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeLinkedCard}
+                    onChange={(e) => setIncludeLinkedCard(e.target.checked)}
+                    className="rounded border-[#D4D4CE] dark:border-[#3F3F46] accent-[#111111] dark:accent-[#F5F5F5]"
+                  />
+                  <CreditCardIcon className="w-3.5 h-3.5 text-[#6E6E73] dark:text-[#8E8E93]" />
+                  <span>Associar cartão de crédito a esta conta</span>
+                </label>
+
+                {includeLinkedCard && (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="acc-cc-name"
+                          className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                        >
+                          Nome do Cartão
+                        </label>
+                        <input
+                          id="acc-cc-name"
+                          type="text"
+                          value={linkedCardName}
+                          onChange={(e) => setLinkedCardName(e.target.value)}
+                          placeholder={institution ? `Cartão ${institution}` : 'Ex: Cartão Black'}
+                          className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-1.5 text-xs text-[#111111] dark:text-[#F5F5F5]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="acc-cc-limit"
+                          className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                        >
+                          Limite (R$, opcional)
+                        </label>
+                        <input
+                          id="acc-cc-limit"
+                          type="text"
+                          value={linkedCardLimitInput}
+                          onChange={(e) => setLinkedCardLimitInput(e.target.value)}
+                          placeholder="0,00"
+                          className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="acc-cc-closing"
+                          className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                        >
+                          Dia de Fechamento (1–31)
+                        </label>
+                        <input
+                          id="acc-cc-closing"
+                          type="number"
+                          min={1}
+                          max={31}
+                          required
+                          value={linkedCardClosingDay}
+                          onChange={(e) => setLinkedCardClosingDay(e.target.value)}
+                          className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="acc-cc-due"
+                          className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                        >
+                          Dia de Pagamento (1–31)
+                        </label>
+                        <input
+                          id="acc-cc-due"
+                          type="number"
+                          min={1}
+                          max={31}
+                          required
+                          value={linkedCardDueDay}
+                          onChange={(e) => setLinkedCardDueDay(e.target.value)}
+                          className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div>
-                <label htmlFor="acc-notes" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                <label
+                  htmlFor="acc-notes"
+                  className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                >
                   Observações (opcional)
                 </label>
                 <input
@@ -505,6 +1135,154 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   className="flex-1 py-2.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
                 >
                   Adicionar Conta
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* ADD STANDALONE CREDIT CARD MODAL                                   */}
+      {/* ================================================================= */}
+      {isAddCardModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
+              <h2 className="font-editorial text-lg font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                Associar Cartão de Crédito
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsAddCardModalOpen(false)}
+                aria-label="Fechar modal"
+                className="p-1 text-[#6E6E73] hover:text-[#111111] dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCard} className="space-y-4">
+              {cardFormError && (
+                <p className="text-xs text-[#991B1B] dark:text-[#F87171]">{cardFormError}</p>
+              )}
+
+              <div>
+                <label
+                  htmlFor="cc-linked-acc"
+                  className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                >
+                  Conta Associada
+                </label>
+                <select
+                  id="cc-linked-acc"
+                  value={cardLinkedAccountId}
+                  onChange={(e) => {
+                    setCardLinkedAccountId(e.target.value);
+                    const acc = bankAccounts.find((a) => a.id === e.target.value);
+                    if (acc && !cardName.trim()) {
+                      setCardName(`Cartão ${acc.institution}`);
+                    }
+                  }}
+                  className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm text-[#111111] dark:text-[#F5F5F5]"
+                >
+                  {bankAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.isDefault ? '★ ' : ''}
+                      {acc.name} ({acc.ownership})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="cc-name"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
+                    Nome do Cartão
+                  </label>
+                  <input
+                    id="cc-name"
+                    type="text"
+                    required
+                    value={cardName}
+                    onChange={(e) => setCardName(e.target.value)}
+                    placeholder="Ex: Ultravioleta"
+                    className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm text-[#111111] dark:text-[#F5F5F5]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="cc-limit"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
+                    Limite (R$, opcional)
+                  </label>
+                  <input
+                    id="cc-limit"
+                    type="text"
+                    value={cardLimitInput}
+                    onChange={(e) => setCardLimitInput(e.target.value)}
+                    placeholder="0,00"
+                    className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="cc-closing"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
+                    Dia de Fechamento (1–31)
+                  </label>
+                  <input
+                    id="cc-closing"
+                    type="number"
+                    min={1}
+                    max={31}
+                    required
+                    value={cardClosingDay}
+                    onChange={(e) => setCardClosingDay(e.target.value)}
+                    className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="cc-due"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
+                    Dia de Pagamento (1–31)
+                  </label>
+                  <input
+                    id="cc-due"
+                    type="number"
+                    min={1}
+                    max={31}
+                    required
+                    value={cardDueDay}
+                    onChange={(e) => setCardDueDay(e.target.value)}
+                    className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddCardModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-lg bg-[#F0F0EC] dark:bg-[#18181B] text-[#6E6E73] dark:text-[#8E8E93] text-xs font-medium cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                >
+                  Salvar Cartão
                 </button>
               </div>
             </form>

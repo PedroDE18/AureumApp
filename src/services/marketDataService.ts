@@ -4,8 +4,9 @@
  * Fontes suportadas (sem dados falsos silenciosos):
  * 1. Taxa Selic Meta anual via API oficial do Banco Central do Brasil (SGS 432)
  *    com cache local de 24h e fallback editável caso offline.
- * 2. Ponte Google Sheets (CSV publicado com fórmulas =GOOGLEFINANCE) contendo
- *    colunas: ticker,preco,pvp,ultimo_dividendo_cota,data_com
+ * 2. Ponte Google Sheets (URL publicada, link de compartilhamento, upload de .csv
+ *    ou colagem direta) contendo colunas:
+ *    ticker,preco,pvp,ultimo_dividendo_cota,data_com
  *
  * REGRA ESTRITA: Nunca inventa nem substitui silenciosamente preços, Selic ou
  * dividendos por valores mockados quando a requisição falhar.
@@ -47,19 +48,36 @@ export interface SheetsSyncResult {
   ok: boolean;
   rows: ParsedMarketRow[];
   syncedAt: string;
+  resolvedUrl?: string;
   error?: string;
   warnings?: string[];
 }
 
+const INVALID_TOKENS = new Set([
+  '',
+  '-',
+  '—',
+  '–',
+  'N/A',
+  'NA',
+  'NAN',
+  'NULL',
+  'UNDEFINED',
+  'LOADING...',
+]);
+
 /**
- * Parseia número em formato pt-BR ("1.234,56" ou "10,45") ou internacional ("10.45")
+ * Parseia número em formato pt-BR ("R$ 1.234,56" ou "10,45") ou internacional ("R$ 56.72")
+ * Trata NaN, #N/A, #ERROR!, -, — e células vazias explicitamente como null.
  */
 export function parseFlexibleDecimal(raw: string | undefined): number | null {
   if (!raw) return null;
-  const trimmed = raw.replace(/[R$\s%"]/g, '').trim();
-  if (!trimmed || trimmed === '-' || trimmed.toUpperCase() === 'N/A' || trimmed.startsWith('#')) {
+  const trimmed = raw.replace(/[R$\s\u00A0%"]/g, '').trim();
+  const upper = trimmed.toUpperCase();
+  if (INVALID_TOKENS.has(upper) || trimmed.startsWith('#')) {
     return null;
   }
+
   let normalized = trimmed;
   if (normalized.includes(',') && normalized.includes('.')) {
     // Decide which is decimal separator by last occurrence
@@ -71,6 +89,7 @@ export function parseFlexibleDecimal(raw: string | undefined): number | null {
   } else if (normalized.includes(',')) {
     normalized = normalized.replace(',', '.');
   }
+
   const num = Number(normalized);
   if (!Number.isFinite(num)) return null;
   return num;
@@ -82,7 +101,7 @@ export function parseFlexibleDecimal(raw: string | undefined): number | null {
 export function parseFlexibleDate(raw: string | undefined): string | null {
   if (!raw) return null;
   const clean = raw.replace(/["\s]/g, '').trim();
-  if (!clean) return null;
+  if (!clean || INVALID_TOKENS.has(clean.toUpperCase())) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
   const brMatch = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(clean);
   if (brMatch) {
@@ -92,6 +111,87 @@ export function parseFlexibleDate(raw: string | undefined): string | null {
     return `${yyyy}-${mm}-${dd}`;
   }
   return null;
+}
+
+/**
+ * Normaliza qualquer link do Google Sheets (/edit, /pubhtml, /pub, /export, /gviz)
+ * em uma lista priorizada de URLs CSV compatíveis com CORS no navegador.
+ */
+export function normalizeGoogleSheetsCsvUrls(rawUrl: string): string[] {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return [];
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return [trimmed];
+  }
+
+  const candidates: string[] = [];
+  const pushUnique = (u: string) => {
+    if (u && !candidates.includes(u)) {
+      candidates.push(u);
+    }
+  };
+
+  if (parsed.hostname.includes('docs.google.com') && parsed.pathname.includes('/spreadsheets/')) {
+    // Extract gid from query string or hash (#gid=12345)
+    let gid = parsed.searchParams.get('gid');
+    if (!gid && parsed.hash) {
+      const hashMatch = /gid=(\d+)/.exec(parsed.hash);
+      if (hashMatch) gid = hashMatch[1];
+    }
+
+    // Case 1: Published-to-web URL (/spreadsheets/d/e/2PACX-.../pubhtml or /pub)
+    const pubMatch = /\/spreadsheets\/d\/e\/([^/]+)/.exec(parsed.pathname);
+    if (pubMatch) {
+      const pubId = pubMatch[1];
+      const pubCsv = new URL(`https://docs.google.com/spreadsheets/d/e/${pubId}/pub`);
+      if (gid) pubCsv.searchParams.set('gid', gid);
+      if (gid) pubCsv.searchParams.set('single', 'true');
+      pubCsv.searchParams.set('output', 'csv');
+      pushUnique(pubCsv.toString());
+
+      // Also try original if it already had output=csv
+      if (parsed.searchParams.get('output') === 'csv') {
+        pushUnique(trimmed);
+      }
+      return candidates;
+    }
+
+    // Case 2: Standard spreadsheet URL (/spreadsheets/d/<SHEET_ID>/edit | /export | /gviz/tq)
+    const sheetMatch = /\/spreadsheets\/d\/([^/]+)/.exec(parsed.pathname);
+    if (sheetMatch && sheetMatch[1] !== 'e') {
+      const sheetId = sheetMatch[1];
+
+      // Priority 1: Google Visualization CSV endpoint — supports CORS directly without redirect issues
+      const gvizUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq`);
+      gvizUrl.searchParams.set('tqx', 'out:csv');
+      if (gid) gvizUrl.searchParams.set('gid', gid);
+      pushUnique(gvizUrl.toString());
+
+      // Priority 2: Official export CSV endpoint
+      const exportUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`);
+      exportUrl.searchParams.set('format', 'csv');
+      if (gid) exportUrl.searchParams.set('gid', gid);
+      pushUnique(exportUrl.toString());
+
+      // Priority 3: Published CSV endpoint fallback
+      const pubUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/pub`);
+      pubUrl.searchParams.set('output', 'csv');
+      if (gid) {
+        pubUrl.searchParams.set('gid', gid);
+        pubUrl.searchParams.set('single', 'true');
+      }
+      pushUnique(pubUrl.toString());
+
+      return candidates;
+    }
+  }
+
+  pushUnique(trimmed);
+  return candidates;
 }
 
 /**
@@ -123,15 +223,34 @@ function splitCsvLine(line: string, delimiter: string): string[] {
 }
 
 /**
- * Parser determinístico para o CSV publicado do Google Sheets.
+ * Detecta se o texto retornado é uma página HTML (ex.: tela de login Google ou /pubhtml)
+ */
+export function isHtmlResponse(text: string): boolean {
+  const head = text.trimStart().slice(0, 250).toLowerCase();
+  return head.startsWith('<!doctype html') || head.startsWith('<html') || head.includes('<head>');
+}
+
+/**
+ * Parser determinístico para o CSV do Google Sheets.
  * Colunas esperadas: ticker,preco,pvp,ultimo_dividendo_cota,data_com
- * Ignora ativos fora do universo fixo e nunca inventa dados para linhas inválidas.
+ * Ignora ativos fora do universo fixo (e RF, que tem saldo gerenciado diretamente)
+ * e nunca inventa dados para linhas inválidas ou com preço R$ 0,00.
  */
 export function parseMarketCsv(csvText: string): {
   rows: ParsedMarketRow[];
   warnings: string[];
 } {
   const warnings: string[] = [];
+
+  if (isHtmlResponse(csvText)) {
+    return {
+      rows: [],
+      warnings: [
+        'A URL retornou uma página HTML em vez de CSV (planilha privada ou link de visualização). Publique como CSV na Web ou compartilhe como "Qualquer pessoa com o link", ou importe o arquivo .csv diretamente.',
+      ],
+    };
+  }
+
   const rawLines = csvText
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
@@ -193,17 +312,26 @@ export function parseMarketCsv(csvText: string): {
     const parsedDiv = divIdx >= 0 ? parseFlexibleDecimal(cols[divIdx]) : null;
     const parsedDataCom = dataComIdx >= 0 ? parseFlexibleDate(cols[dataComIdx]) : null;
 
-    if (parsedPreco === null && parsedPvp === null && parsedDiv === null) {
-      warnings.push(`Linha ${i + 1} (${rawTicker}): nenhum valor numérico válido encontrado.`);
+    if (parsedPreco !== null && parsedPreco <= 0) {
+      warnings.push(
+        `${rawTicker}: cotação veio R$ 0,00 no CSV (verifique a fórmula GOOGLEFINANCE) — preço anterior mantido.`
+      );
+    }
+
+    const precoCents = parsedPreco !== null && parsedPreco > 0 ? Math.round(parsedPreco * 100) : null;
+    const pvp = parsedPvp !== null && parsedPvp > 0 ? round4(parsedPvp) : null;
+    const ultimoDividendoCotaCents =
+      parsedDiv !== null && parsedDiv >= 0 ? Math.round(parsedDiv * 100) : null;
+
+    if (precoCents === null && pvp === null && (ultimoDividendoCotaCents === null || ultimoDividendoCotaCents === 0) && !parsedDataCom) {
       continue;
     }
 
     rows.push({
       ticker: rawTicker,
-      precoCents: parsedPreco !== null && parsedPreco > 0 ? Math.round(parsedPreco * 100) : null,
-      pvp: parsedPvp !== null && parsedPvp > 0 ? round4(parsedPvp) : null,
-      ultimoDividendoCotaCents:
-        parsedDiv !== null && parsedDiv >= 0 ? Math.round(parsedDiv * 100) : null,
+      precoCents,
+      pvp,
+      ultimoDividendoCotaCents,
       dataCom: parsedDataCom,
     });
   }
@@ -305,7 +433,8 @@ export async function fetchSelicBCB(forceRefresh = false): Promise<SelicFetchRes
 }
 
 /**
- * Busca e faz parse do CSV publicado do Google Sheets configurado pelo usuário.
+ * Busca e faz parse do CSV do Google Sheets com normalização automática de URLs
+ * (/edit, /pubhtml, /export -> /gviz/tq?tqx=out:csv ou /pub?output=csv) e detecção de HTML/CORS.
  * Nunca substitui silenciosamente por valores fictícios em caso de erro.
  */
 export async function fetchGoogleSheetsMarketCsv(csvUrl: string): Promise<SheetsSyncResult> {
@@ -316,13 +445,12 @@ export async function fetchGoogleSheetsMarketCsv(csvUrl: string): Promise<Sheets
       ok: false,
       rows: [],
       syncedAt,
-      error: 'Nenhuma URL de CSV publicado do Google Sheets está configurada.',
+      error: 'Nenhuma URL do Google Sheets está configurada.',
     };
   }
 
-  let parsedUrl: URL;
   try {
-    parsedUrl = new URL(trimmed);
+    const parsedUrl = new URL(trimmed);
     if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
       throw new Error('Protocolo inválido');
     }
@@ -331,53 +459,65 @@ export async function fetchGoogleSheetsMarketCsv(csvUrl: string): Promise<Sheets
       ok: false,
       rows: [],
       syncedAt,
-      error: 'URL do Google Sheets inválida. Cole o link "Publicar na Web (CSV)".',
+      error: 'URL do Google Sheets inválida. Cole o link da planilha ou use "Importar .csv".',
     };
   }
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
-    const response = await fetch(parsedUrl.toString(), {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+  const candidateUrls = normalizeGoogleSheetsCsvUrls(trimmed);
+  let lastError = 'Erro de rede ou bloqueio CORS';
+  let sawHtml = false;
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+  for (const targetUrl of candidateUrls) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const response = await fetch(targetUrl, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        lastError = `HTTP ${response.status}`;
+        continue;
+      }
+
+      const text = await response.text();
+      if (isHtmlResponse(text)) {
+        sawHtml = true;
+        lastError = 'A planilha retornou HTML (verifique se está publicada como CSV ou compartilhada com o link).';
+        continue;
+      }
+
+      const { rows, warnings } = parseMarketCsv(text);
+      if (rows.length > 0) {
+        return {
+          ok: true,
+          rows,
+          syncedAt,
+          resolvedUrl: targetUrl,
+          warnings: warnings.length > 0 ? warnings : undefined,
+        };
+      }
+
+      lastError =
+        warnings[0] ||
+        'Nenhum dos 5 tickers fixos (WRLD11, DIVD11, MXRF11, BTLG11, SNEL11) foi encontrado no CSV.';
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : 'Erro de rede ou CORS';
     }
-
-    const text = await response.text();
-    const { rows, warnings } = parseMarketCsv(text);
-
-    if (rows.length === 0) {
-      return {
-        ok: false,
-        rows: [],
-        syncedAt,
-        warnings,
-        error:
-          warnings[0] ||
-          'Nenhum dos 5 tickers fixos (WRLD11, DIVD11, MXRF11, BTLG11, SNEL11) foi encontrado no CSV.',
-      };
-    }
-
-    return {
-      ok: true,
-      rows,
-      syncedAt,
-      warnings: warnings.length > 0 ? warnings : undefined,
-    };
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Erro de rede ou CORS';
-    return {
-      ok: false,
-      rows: [],
-      syncedAt,
-      error: `Falha ao baixar CSV do Google Sheets (${message}). Os valores salvos localmente foram mantidos.`,
-    };
   }
+
+  const corsHint = sawHtml
+    ? 'Verifique se a planilha está em "Publicar na Web → CSV" ou compartilhada como "Qualquer pessoa com o link (Leitor)".'
+    : 'Se o Google bloquear CORS no navegador, use a opção "Importar arquivo .csv" logo abaixo.';
+
+  return {
+    ok: false,
+    rows: [],
+    syncedAt,
+    error: `Falha ao sincronizar Google Sheets (${lastError}). ${corsHint} Os valores salvos localmente foram mantidos.`,
+  };
 }
 
 export const GOOGLE_SHEETS_CSV_TEMPLATE = {
@@ -390,9 +530,9 @@ export const GOOGLE_SHEETS_CSV_TEMPLATE = {
     ['SNEL11', '=GOOGLEFINANCE("BVMF:SNEL11";"price")', '1,03', '0,10', '15/11/2026'],
   ],
   instructions: [
-    'Crie uma planilha no Google Sheets com exatamente estas 5 colunas na linha 1: ticker, preco, pvp, ultimo_dividendo_cota, data_com.',
-    'Use =GOOGLEFINANCE("BVMF:TICKER"; "price") na coluna preco e mantenha P/VP e dividendo por cota atualizados para os FIIs e DIVD11.',
-    'No Google Sheets, vá em Arquivo → Compartilhar → Publicar na Web, escolha a aba e o formato "Valores separados por vírgula (.csv)".',
-    'Cole o link CSV gerado no campo de configuração acima e clique em Sincronizar.',
+    'Mantenha as 5 colunas na linha 1: ticker, preco, pvp, ultimo_dividendo_cota, data_com (RF é ignorado automaticamente pois o saldo fica na carteira).',
+    'No Google Sheets, vá em Arquivo → Compartilhar → Publicar na Web → selecione a aba e "Valores separados por vírgula (.csv)", OU compartilhe a planilha como "Qualquer pessoa com o link (Leitor)".',
+    'Cole qualquer link da planilha acima (o Aureum converte /edit e /pubhtml automaticamente para CSV) e clique em Sincronizar.',
+    'Alternativa imediata sem publicar na web: baixe a aba como .csv no Google Sheets e use "Importar arquivo .csv" ou cole o conteúdo abaixo.',
   ],
 };

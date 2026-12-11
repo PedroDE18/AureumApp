@@ -9,7 +9,11 @@ import {
   CarteiraAtivoInput,
   DadosMercadoMap,
 } from './investmentEngine';
-import { parseMarketCsv } from '../services/marketDataService';
+import {
+  parseMarketCsv,
+  normalizeGoogleSheetsCsvUrls,
+  isHtmlResponse,
+} from '../services/marketDataService';
 import { InvestmentAsset, MonthlyDividendRecord, InvestmentSaleRecord, Transaction } from '../types';
 
 const baseMercado: DadosMercadoMap = {
@@ -254,3 +258,58 @@ test('parseMarketCsv parses Google Sheets CSV with pt-BR decimals and ignores un
   assert.equal(rows[2].ticker, 'MXRF11');
   assert.equal(rows[2].pvp, 0.99);
 });
+
+test('parseMarketCsv handles user Motor_de_Aportes CSV with R$ prefix, NaN, R$ 0.00, RF, and CRLF', () => {
+  const userCsv = [
+    'ticker,preco,pvp,ultimo_dividendo_cota,data_com',
+    'WRLD11,R$ 0.00,NaN,0.00,-',
+    'DIVD11,R$ 56.72,NaN,0.00,28/12/2026',
+    'MXRF11,R$ 8.50,0.95,0.00,30/12/2026',
+    'BTLG11,R$ 95.90,0.91,0.00,15/12/2026',
+    'SNEL11,R$ 6.68,0.86,0.00,15/12/2026',
+    'RF,R$ 1.00,NaN,0.00,-',
+  ].join('\r\n');
+
+  const { rows, warnings } = parseMarketCsv(userCsv);
+  assert.equal(rows.length, 4); // DIVD11, MXRF11, BTLG11, SNEL11 (WRLD11 has R$ 0.00 -> warned & skipped; RF ignored)
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /WRLD11.*R\$ 0,00/);
+
+  const byTicker = new Map(rows.map((r) => [r.ticker, r]));
+  assert.equal(byTicker.get('DIVD11')?.precoCents, 5672);
+  assert.equal(byTicker.get('DIVD11')?.pvp, null);
+  assert.equal(byTicker.get('DIVD11')?.dataCom, '2026-12-28');
+
+  assert.equal(byTicker.get('MXRF11')?.precoCents, 850);
+  assert.equal(byTicker.get('MXRF11')?.pvp, 0.95);
+  assert.equal(byTicker.get('BTLG11')?.precoCents, 9590);
+  assert.equal(byTicker.get('BTLG11')?.pvp, 0.91);
+  assert.equal(byTicker.get('SNEL11')?.precoCents, 668);
+  assert.equal(byTicker.get('SNEL11')?.pvp, 0.86);
+});
+
+test('normalizeGoogleSheetsCsvUrls converts /edit and /pubhtml links into CORS-friendly CSV URLs', () => {
+  const editUrls = normalizeGoogleSheetsCsvUrls(
+    'https://docs.google.com/spreadsheets/d/1AbCDefGhIjKlMnOpQrStUvWxYz/edit#gid=123456'
+  );
+  assert.equal(
+    editUrls[0],
+    'https://docs.google.com/spreadsheets/d/1AbCDefGhIjKlMnOpQrStUvWxYz/gviz/tq?tqx=out%3Acsv&gid=123456'
+  );
+  assert.equal(
+    editUrls[1],
+    'https://docs.google.com/spreadsheets/d/1AbCDefGhIjKlMnOpQrStUvWxYz/export?format=csv&gid=123456'
+  );
+
+  const pubHtmlUrls = normalizeGoogleSheetsCsvUrls(
+    'https://docs.google.com/spreadsheets/d/e/2PACX-1vTestSheetId/pubhtml?gid=0&single=true'
+  );
+  assert.equal(
+    pubHtmlUrls[0],
+    'https://docs.google.com/spreadsheets/d/e/2PACX-1vTestSheetId/pub?gid=0&single=true&output=csv'
+  );
+
+  assert.equal(isHtmlResponse('<!DOCTYPE html><html><head></head></html>'), true);
+  assert.equal(isHtmlResponse('ticker,preco,pvp\nDIVD11,56.72,NaN'), false);
+});
+

@@ -1,7 +1,17 @@
 import React from 'react';
-import { Plus, Sun, Moon, Lock, Cloud, CloudOff, RefreshCw } from 'lucide-react';
+import {
+  Plus,
+  Sun,
+  Moon,
+  Lock,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  MessageSquarePlus,
+} from 'lucide-react';
 import { ThemeMode } from '../types';
 import { TabType } from './Navigation';
+import { AureumLogo } from './AureumLogo';
 
 export type VaultSyncStatus = 'SYNCED' | 'SAVING' | 'ERROR';
 
@@ -9,30 +19,35 @@ interface HeaderProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenQuickAdd: () => void;
+  onOpenQuickFeedback: () => void;
   onNavigateTab: (tab: TabType) => void;
   onLockVault: () => void;
   vaultSyncStatus: VaultSyncStatus;
   pendingCount: number;
+  openFeedbackCount: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   theme,
   onToggleTheme,
   onOpenQuickAdd,
+  onOpenQuickFeedback,
   onNavigateTab,
   onLockVault,
   vaultSyncStatus,
   pendingCount,
+  openFeedbackCount,
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-[#F7F7F5]/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-[#E5E5E0] dark:border-[#222225] px-4 md:px-8 h-14 flex items-center justify-between gap-4 transition-colors">
-      {/* Brand Wordmark — Pure Stoic Editorial Typography */}
+      {/* Brand Monogram + Wordmark — Pure Stoic Editorial Typography */}
       <button
         type="button"
         onClick={() => onNavigateTab('overview')}
-        className="font-editorial text-lg font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5] hover:opacity-75 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-2.5 font-editorial text-lg font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5] hover:opacity-80 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
       >
-        Aureum
+        <AureumLogo size="sm" />
+        <span>Aureum</span>
       </button>
 
       {/* Right Action Zone */}
@@ -69,6 +84,22 @@ export const Header: React.FC<HeaderProps> = ({
               <Cloud className="w-3.5 h-3.5 text-[#166534] dark:text-[#4ADE80]" />
               <span>Criptografado</span>
             </>
+          )}
+        </button>
+
+        {/* Quick Friction / Improvement Capture */}
+        <button
+          type="button"
+          onClick={onOpenQuickFeedback}
+          aria-label="Registrar atrito ou melhoria"
+          title="Registrar atrito ou sugestão de melhoria"
+          className="relative inline-flex items-center gap-1 p-2 rounded-lg text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
+        >
+          <MessageSquarePlus className="w-4 h-4" />
+          {openFeedbackCount > 0 && (
+            <span className="text-[10px] font-mono font-semibold text-[#111111] dark:text-[#F5F5F5]">
+              {openFeedbackCount}
+            </span>
           )}
         </button>
 

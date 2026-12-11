@@ -28,6 +28,7 @@ export interface FinancialAccount {
   color?: string;
   icon?: string;
   isActive: boolean;
+  isDefault?: boolean;
   notes?: string;
   yieldConfig?: {
     type: AccountYieldType;
@@ -145,6 +146,7 @@ export interface CalendarEvent {
   isMedicalShift?: boolean;
   shiftHours?: number;
   location?: string;
+  notes?: string;
   privacyPreserving?: boolean;
 }
 
@@ -325,3 +327,18 @@ export interface UserProfile {
   timezone: string;
   currency: Currency;
 }
+
+export type FeedbackPriority = 'ALTA' | 'MEDIA' | 'BAIXA';
+export type FeedbackStatus = 'ABERTO' | 'EM_ANDAMENTO' | 'RESOLVIDO';
+
+export interface FrictionFeedbackItem {
+  id: string;
+  title: string;
+  details: string;
+  screen: string;
+  priority: FeedbackPriority;
+  status: FeedbackStatus;
+  createdAt: string; // ISO timestamp
+  updatedAt: string; // ISO timestamp
+}
+

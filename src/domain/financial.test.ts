@@ -10,6 +10,8 @@ import {
   generateInstallmentSchedule,
   calculateCashAccountsSummary,
   calculateFlowAnalysis,
+  calculateCreditCardLiabilities,
+  getDefaultAccount,
 } from './financial';
 import { FinancialAccount, Transaction, InvestmentAsset, CreditCard } from '../types';
 
@@ -169,3 +171,115 @@ test('calculateFlowAnalysis groups inflows by source and outflows by category', 
   assert.equal(analysis.inflowsBySource[0].name, 'Hospital Albert Einstein');
   assert.equal(analysis.outflowsByCategory[0].name, 'Moradia');
 });
+
+test('Unified EXPENSE with CREDIT_CARD increases Passivos without draining checking cash, and CARD_PAYMENT settles without double expense', () => {
+  const accounts: FinancialAccount[] = [
+    {
+      id: 'acc_btg',
+      name: 'BTG Principal',
+      institution: 'BTG',
+      type: 'CHECKING',
+      ownership: 'PF',
+      currency: 'BRL',
+      initialBalanceCents: 1000000, // R$ 10.000,00
+      isActive: true,
+      isDefault: true,
+    },
+  ];
+
+  const cards: CreditCard[] = [
+    {
+      id: 'card_btg_black',
+      name: 'BTG Black',
+      institution: 'BTG',
+      creditLimitCents: 2000000,
+      closingDay: 20,
+      dueDay: 5,
+      linkedAccountId: 'acc_btg',
+      currency: 'BRL',
+      color: '#3F3F46',
+    },
+  ];
+
+  const txsBeforePayment: Transaction[] = [
+    {
+      id: 'tx_cc_1',
+      type: 'EXPENSE',
+      amountCents: 150000, // R$ 1.500,00 no cartão
+      currency: 'BRL',
+      date: '2026-12-05',
+      description: 'Restaurante + Mercado',
+      category: 'Alimentação',
+      accountId: 'acc_btg',
+      paymentMethod: 'CREDIT_CARD',
+      creditCardId: 'card_btg_black',
+      status: 'POSTED',
+    },
+  ];
+
+  // Checking cash remains R$ 10.000,00; Passivos becomes R$ 1.500,00; Net worth = R$ 8.500,00
+  const nw1 = calculateNetWorth(accounts, txsBeforePayment, [], cards);
+  assert.equal(nw1.liquidAssetsCents, 1000000);
+  assert.equal(nw1.totalLiabilitiesCents, 150000);
+  assert.equal(nw1.netWorthCents, 850000);
+
+  const cardLiab1 = calculateCreditCardLiabilities(accounts, cards, txsBeforePayment);
+  assert.equal(cardLiab1.byCardId['card_btg_black'], 150000);
+  assert.equal(cardLiab1.totalCardLiabilityCents, 150000);
+
+  // Pay R$ 1.500,00 fatura from checking account
+  const txsAfterPayment: Transaction[] = [
+    ...txsBeforePayment,
+    {
+      id: 'tx_pay_1',
+      type: 'CARD_PAYMENT',
+      amountCents: 150000,
+      currency: 'BRL',
+      date: '2026-12-10',
+      description: 'Pagamento Fatura BTG Black',
+      category: 'Pagamento de Fatura',
+      accountId: 'acc_btg',
+      paymentMethod: 'TRANSFER',
+      creditCardId: 'card_btg_black',
+      status: 'POSTED',
+    },
+  ];
+
+  const nw2 = calculateNetWorth(accounts, txsAfterPayment, [], cards);
+  assert.equal(nw2.liquidAssetsCents, 850000);
+  assert.equal(nw2.totalLiabilitiesCents, 0);
+  assert.equal(nw2.netWorthCents, 850000); // Settling liability does NOT change net worth
+
+  // Cash flow must NOT count CARD_PAYMENT as a second expense!
+  const cf = calculateCashFlow(txsAfterPayment);
+  assert.equal(cf.outflowCents, 150000);
+  assert.equal(cf.cardPaymentsExcludedCents, 150000);
+});
+
+test('getDefaultAccount picks the account marked isDefault or falls back to first bank account', () => {
+  const accounts: FinancialAccount[] = [
+    {
+      id: 'acc_1',
+      name: 'Conta Secundária',
+      institution: 'Inter',
+      type: 'CHECKING',
+      ownership: 'PF',
+      currency: 'BRL',
+      initialBalanceCents: 0,
+      isActive: true,
+    },
+    {
+      id: 'acc_2',
+      name: 'Conta Principal',
+      institution: 'Itaú',
+      type: 'CHECKING',
+      ownership: 'PF',
+      currency: 'BRL',
+      initialBalanceCents: 0,
+      isActive: true,
+      isDefault: true,
+    },
+  ];
+  assert.equal(getDefaultAccount(accounts)?.id, 'acc_2');
+});
+

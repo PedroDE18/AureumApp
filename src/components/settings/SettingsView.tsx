@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Lock,
@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Calendar,
   TrendingUp,
+  FileSpreadsheet,
   CheckCircle2,
   AlertTriangle,
   Eye,
@@ -17,7 +18,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppState, StorageService } from '../../services/storage';
-import { GoogleIntegrationSettings, ValuationSource } from '../../types';
+import {
+  FrictionFeedbackItem,
+  GoogleIntegrationSettings,
+  InvestmentEngineSettings,
+  ValuationSource,
+} from '../../types';
 import { MarketDataService } from '../../services/marketData';
 import {
   EncryptedVaultDocument,
@@ -25,6 +31,9 @@ import {
 } from '../../domain/vaultCrypto';
 import { formatVaultTimestamp } from '../../services/vaultService';
 import { VaultSyncStatus } from '../Header';
+import { FeedbackBacklogView } from '../feedback/FeedbackBacklogView';
+
+export type SettingsSubTab = 'VAULT' | 'INTEGRATIONS' | 'FEEDBACK' | 'PREFERENCES';
 
 interface SettingsViewProps {
   state: AppState;
@@ -39,10 +48,18 @@ interface SettingsViewProps {
   onImportState: (imported: AppState) => void;
   onUpdateGoogleSettings: (newSettings: GoogleIntegrationSettings) => void;
   onSyncGoogleCalendar: () => void;
+  onUpdateEngineSettings: (updates: Partial<InvestmentEngineSettings>) => void;
+  onSyncMarketData: (overrideCsvUrl?: string) => Promise<void>;
+  onImportMarketCsvText: (csvText: string) => { ok: boolean; message: string };
   onResetData: () => void;
   onClearData: () => void;
+  onAddFeedbackItem: (item: FrictionFeedbackItem) => void;
+  onUpdateFeedbackItem: (item: FrictionFeedbackItem) => void;
+  onDeleteFeedbackItem: (itemId: string) => void;
+  initialSubTab?: SettingsSubTab;
   showNotification: (msg: string) => void;
   isSyncing?: boolean;
+  isSyncingMarket?: boolean;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -58,12 +75,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onImportState,
   onUpdateGoogleSettings,
   onSyncGoogleCalendar,
+  onUpdateEngineSettings,
+  onSyncMarketData,
+  onImportMarketCsvText,
   onResetData,
   onClearData,
+  onAddFeedbackItem,
+  onUpdateFeedbackItem,
+  onDeleteFeedbackItem,
+  initialSubTab = 'VAULT',
   showNotification,
   isSyncing = false,
+  isSyncingMarket = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'VAULT' | 'INTEGRATIONS' | 'PREFERENCES'>('VAULT');
+  const [activeTab, setActiveTab] = useState<SettingsSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setActiveTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const openFeedbackCount = (state.feedbackItems || []).filter(
+    (item) => item.status !== 'RESOLVIDO'
+  ).length;
 
   // Key rotation form state
   const [newPass, setNewPass] = useState('');
@@ -75,10 +108,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Two-step inline clear confirmation (no window.confirm)
   const [confirmClearArmed, setConfirmClearArmed] = useState(false);
 
-  // Market data quote tester
+  // Market data quote tester & Google Sheets CSV bridge
   const [testTicker, setTestTicker] = useState('WRLD11');
   const [testQuoteResult, setTestQuoteResult] = useState<string | null>(null);
   const [isTestingQuote, setIsTestingQuote] = useState(false);
+  const [sheetsUrlDraft, setSheetsUrlDraft] = useState(state.investmentEngine.sheetsCsvUrl || '');
+  const [sheetsImportFeedback, setSheetsImportFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   const google = state.googleSettings;
 
@@ -167,11 +205,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Sub-tabs */}
-        <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EBEBE6] dark:bg-[#18181B] w-fit">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EBEBE6] dark:bg-[#18181B] w-fit">
           {(
             [
               { id: 'VAULT', label: 'Cofre & Nuvem' },
               { id: 'INTEGRATIONS', label: 'Integrações' },
+              {
+                id: 'FEEDBACK',
+                label:
+                  openFeedbackCount > 0
+                    ? `Atritos (${openFeedbackCount})`
+                    : 'Atritos & Melhorias',
+              },
               { id: 'PREFERENCES', label: 'Localidade' },
             ] as const
           ).map((tab) => (
@@ -497,6 +542,98 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </section>
 
+          {/* Google Sheets CSV Bridge (Motor de Aportes) */}
+          <section className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E5E5E0] dark:border-[#222225]">
+              <div className="flex items-center gap-3">
+                <FileSpreadsheet className="w-5 h-5 text-[#6E6E73] dark:text-[#8E8E93]" />
+                <div>
+                  <h2 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                    Google Sheets (Motor de Aportes CSV)
+                  </h2>
+                  <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+                    Sincronize cotações, P/VP e proventos via link do Google Sheets ou importando o arquivo .csv
+                  </p>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E5E5E0] dark:border-[#222225] text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer shrink-0">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Importar .csv</span>
+                <input
+                  type="file"
+                  accept=".csv,text/csv,text/plain"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = (ev) => {
+                      const res = onImportMarketCsvText(String(ev.target?.result || ''));
+                      setSheetsImportFeedback({ ok: res.ok, text: res.message });
+                    };
+                    reader.readAsText(file);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2.5">
+              <label
+                htmlFor="settings-integrations-sheets-url"
+                className="block text-xs font-medium text-[#111111] dark:text-[#F5F5F5]"
+              >
+                URL da Planilha (Publicar na Web CSV ou link compartilhado)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="settings-integrations-sheets-url"
+                  type="url"
+                  value={sheetsUrlDraft}
+                  onChange={(e) => setSheetsUrlDraft(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/.../edit ou .../pub?output=csv"
+                  className="flex-1 px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                />
+                <button
+                  type="button"
+                  disabled={isSyncingMarket}
+                  onClick={() => {
+                    const trimmed = sheetsUrlDraft.trim();
+                    onUpdateEngineSettings({ sheetsCsvUrl: trimmed });
+                    void onSyncMarketData(trimmed);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingMarket ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingMarket ? 'Sincronizando...' : 'Salvar & Sincronizar'}</span>
+                </button>
+              </div>
+              <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                Aceita links <span className="font-mono">/edit</span>, <span className="font-mono">/pubhtml</span> ou <span className="font-mono">/pub?output=csv</span>. Colunas esperadas: <span className="font-mono">ticker, preco, pvp, ultimo_dividendo_cota, data_com</span>.
+              </p>
+
+              {sheetsImportFeedback && (
+                <p
+                  className={`text-xs font-medium ${
+                    sheetsImportFeedback.ok
+                      ? 'text-[#166534] dark:text-[#4ADE80]'
+                      : 'text-[#991B1B] dark:text-[#F87171]'
+                  }`}
+                >
+                  {sheetsImportFeedback.text}
+                </p>
+              )}
+
+              {state.investmentEngine.lastMarketSyncError && (
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-[#FEF3C7]/40 dark:bg-[#291E08]/50 border border-[#F59E0B]/30 text-xs text-[#92400E] dark:text-[#FCD34D]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{state.investmentEngine.lastMarketSyncError}</span>
+                </div>
+              )}
+            </div>
+          </section>
+
           <section className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 space-y-5">
             <div className="flex items-center gap-3 pb-4 border-b border-[#E5E5E0] dark:border-[#222225]">
               <TrendingUp className="w-5 h-5 text-[#6E6E73] dark:text-[#8E8E93]" />
@@ -577,7 +714,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* TAB 3: LOCALIDADE                                                  */}
+      {/* TAB 3: ATRITOS & MELHORIAS (BACKLOG IN-APP P/ AGY / IA)           */}
+      {/* ================================================================= */}
+      {activeTab === 'FEEDBACK' && (
+        <FeedbackBacklogView
+          items={state.feedbackItems || []}
+          onAddItem={onAddFeedbackItem}
+          onUpdateItem={onUpdateFeedbackItem}
+          onDeleteItem={onDeleteFeedbackItem}
+          showNotification={showNotification}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: LOCALIDADE                                                  */}
       {/* ================================================================= */}
       {activeTab === 'PREFERENCES' && (
         <section className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 space-y-4 text-xs">

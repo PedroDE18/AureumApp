@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, LogOut, Eye, EyeOff, AlertTriangle, KeyRound } from 'lucide-react';
+import { Lock, ShieldCheck, LogOut, Eye, EyeOff, AlertTriangle, KeyRound, Sun, Moon } from 'lucide-react';
 import {
   EncryptedVaultDocument,
   VAULT_MIN_PASSPHRASE_LENGTH,
 } from '../../domain/vaultCrypto';
 import { formatVaultTimestamp } from '../../services/vaultService';
+import { ThemeMode } from '../../types';
+import { AureumLogo } from '../AureumLogo';
 
 export type InitialDatasetChoice = 'EMPTY' | 'LOCAL_MIGRATION' | 'DEMO';
 
 interface VaultAuthGateProps {
   mode: 'LOADING' | 'SIGNED_OUT' | 'UNAUTHORIZED' | 'SETUP_VAULT' | 'LOCKED_VAULT';
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   userEmail?: string | null;
   unauthorizedEmail?: string | null;
   vaultMeta?: EncryptedVaultDocument | null;
@@ -24,6 +28,8 @@ interface VaultAuthGateProps {
 
 export const VaultAuthGate: React.FC<VaultAuthGateProps> = ({
   mode,
+  theme,
+  onToggleTheme,
   userEmail,
   unauthorizedEmail,
   vaultMeta,
@@ -75,16 +81,28 @@ export const VaultAuthGate: React.FC<VaultAuthGateProps> = ({
   const displayError = localValidationError || errorMessage;
 
   return (
-    <div className="min-h-screen bg-[#F7F7F5] dark:bg-[#050505] text-[#111111] dark:text-[#F5F5F5] flex flex-col items-center justify-center p-5 transition-colors">
+    <div className="relative min-h-screen bg-[#F7F7F5] dark:bg-[#050505] text-[#111111] dark:text-[#F5F5F5] flex flex-col items-center justify-center p-5 transition-colors">
+      <button
+        type="button"
+        onClick={onToggleTheme}
+        aria-label={theme === 'dark' ? 'Ativar Modo Claro' : 'Ativar Modo Escuro'}
+        className="absolute top-4 right-4 p-2 rounded-lg text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
+      >
+        {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
+
       <div className="w-full max-w-md space-y-6 animate-swiss">
         {/* Editorial Brand Header */}
-        <div className="text-center space-y-1.5">
-          <h1 className="font-editorial text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5]">
-            Aureum
-          </h1>
-          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] font-mono">
-            Cofre Financeiro Pessoal · Uso Exclusivo
-          </p>
+        <div className="flex flex-col items-center text-center space-y-2.5">
+          <AureumLogo size="lg" />
+          <div className="space-y-1">
+            <h1 className="font-editorial text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5]">
+              Aureum
+            </h1>
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] font-mono">
+              Cofre Financeiro Pessoal · Uso Exclusivo
+            </p>
+          </div>
         </div>
 
         {/* Main Card */}
