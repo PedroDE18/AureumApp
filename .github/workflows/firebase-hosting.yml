@@ -29,4 +29,7 @@ jobs:
           service_account: firebasehostingadmin@project-a91b3f70-b1d9-4049-9b3.iam.gserviceaccount.com
           token_format: access_token
 
-      - run: npx firebase-tools deploy --only hosting --project project-a91b3f70-b1d9-4049-9b3
+      - run: |
+          curl -sLo firebase https://firebase.tools/bin/linux/latest
+          chmod +x firebase
+          ./firebase deploy --only hosting --project project-a91b3f70-b1d9-4049-9b3
