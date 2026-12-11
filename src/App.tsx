@@ -1,6 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { StorageService, AppState } from './services/storage';
-import { Header } from './components/Header';
+import { auth, googleProvider } from './services/firebase';
+import {
+  createEncryptedVault,
+  fetchEncryptedVault,
+  rotateVaultPassphrase,
+  saveEncryptedVault,
+  unlockEncryptedVault,
+} from './services/vaultService';
+import {
+  EncryptedVaultDocument,
+  isAuthorizedOwnerEmail,
+} from './domain/vaultCrypto';
+import { Header, VaultSyncStatus } from './components/Header';
 import { Navigation, TabType } from './components/Navigation';
 import { OverviewView } from './components/overview/OverviewView';
 import { ContasView } from './components/contas/ContasView';
@@ -12,8 +25,8 @@ import { OperationSubmitPayload } from './components/investments/InvestmentOpera
 import { PlanningView } from './components/planning/PlanningView';
 import { PendenciasView } from './components/pendencias/PendenciasView';
 import { SettingsView } from './components/settings/SettingsView';
-import { PerfilView } from './components/perfil/PerfilView';
 import { QuickAddModal } from './components/QuickAddModal';
+import { VaultAuthGate, InitialDatasetChoice } from './components/auth/VaultAuthGate';
 import {
   Transaction,
   ProfessionalReceivable,
@@ -23,7 +36,6 @@ import {
   FinancialAccount,
   SavingsGoal,
   Budget,
-  UserProfile,
   FixedPortfolioTicker,
   InvestmentEngineSettings,
   MonthlyDividendRecord,
@@ -40,49 +52,324 @@ import {
 } from './domain/investmentEngine';
 import { formatCurrency } from './domain/financial';
 
+const AUTO_LOCK_IDLE_MS = 30 * 60 * 1000; // 30 minutes of inactivity locks vault
+
+type AuthGateState =
+  | 'LOADING'
+  | 'SIGNED_OUT'
+  | 'UNAUTHORIZED'
+  | 'SETUP_VAULT'
+  | 'LOCKED_VAULT'
+  | 'UNLOCKED';
+
 export default function App() {
-  const [state, setState] = useState<AppState>(() => StorageService.load());
+  // Non-sensitive UI theme preference (persisted separately from encrypted financial state)
+  const [theme, setTheme] = useState<ThemeMode>(() => StorageService.loadTheme());
+
+  // Firebase Auth & Zero-Trust Encrypted Vault state (CryptoKey strictly in memory!)
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [unauthorizedEmail, setUnauthorizedEmail] = useState<string | null>(null);
+  const [gateState, setGateState] = useState<AuthGateState>('LOADING');
+  const [vaultMeta, setVaultMeta] = useState<EncryptedVaultDocument | null>(null);
+  const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Encrypted cloud sync state
+  const [vaultSyncStatus, setVaultSyncStatus] = useState<VaultSyncStatus>('SYNCED');
+  const [vaultSyncError, setVaultSyncError] = useState<string | null>(null);
+  const lastSavedJsonRef = useRef<string>('');
+  const vaultMetaRef = useRef<EncryptedVaultDocument | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const isSavingRef = useRef<boolean>(false);
+
+  // Decrypted financial state (held strictly in RAM while unlocked)
+  const [state, setState] = useState<AppState>(() => StorageService.buildEmptyPersonalState());
   const [currentTab, setCurrentTab] = useState<TabType>('overview');
-  const [theme, setTheme] = useState<ThemeMode>(() => state.userProfile?.theme || 'dark');
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSyncingMarket, setIsSyncingMarket] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
 
-  // Synchronize state changes to localStorage
   useEffect(() => {
-    StorageService.save(state);
-  }, [state]);
+    vaultMetaRef.current = vaultMeta;
+  }, [vaultMeta]);
 
-  // Synchronize theme to document root element
+  // Synchronize theme to document root element & local UI preference
   useEffect(() => {
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
     }
+    StorageService.saveTheme(theme);
   }, [theme]);
+
+  const showNotification = useCallback((msg: string) => {
+    setNotification(msg);
+    window.setTimeout(() => {
+      setNotification((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  }, []);
+
+  // 1. Firebase Auth Readiness Gate (Single-Owner Verified Enforcement)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setAuthUser(null);
+        setVaultKey(null);
+        setVaultMeta(null);
+        setState(StorageService.buildEmptyPersonalState());
+        setGateState((prev) => (prev === 'UNAUTHORIZED' ? 'UNAUTHORIZED' : 'SIGNED_OUT'));
+        return;
+      }
+
+      // Enforce single-owner verified email gate immediately on client as well as Firestore rules
+      if (!user.emailVerified || !isAuthorizedOwnerEmail(user.email)) {
+        const rejectedEmail = user.email;
+        setUnauthorizedEmail(rejectedEmail);
+        setAuthUser(null);
+        setVaultKey(null);
+        setVaultMeta(null);
+        setGateState('UNAUTHORIZED');
+        await signOut(auth).catch(() => {});
+        return;
+      }
+
+      setAuthUser(user);
+      setUnauthorizedEmail(null);
+      setAuthError(null);
+      setGateState('LOADING');
+
+      try {
+        const existingVault = await fetchEncryptedVault(user.uid);
+        if (existingVault) {
+          setVaultMeta(existingVault);
+          setGateState('LOCKED_VAULT');
+        } else {
+          setVaultMeta(null);
+          setGateState('SETUP_VAULT');
+        }
+      } catch (err: unknown) {
+        setAuthError(
+          err instanceof Error
+            ? 'Não foi possível consultar seu cofre no Firestore. Verifique sua conexão e permissões.'
+            : 'Erro ao consultar cofre.'
+        );
+        setGateState('SIGNED_OUT');
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Manual & Debounced Encrypted Cloud Save (Firestore Quota Efficient >= 1.2s debounce)
+  const flushEncryptedSave = useCallback(
+    async (targetState: AppState, silent = true) => {
+      if (!authUser || !vaultKey || !vaultMetaRef.current || isSavingRef.current) return;
+      const serialized = JSON.stringify(targetState);
+      if (serialized === lastSavedJsonRef.current) return;
+
+      isSavingRef.current = true;
+      setVaultSyncStatus('SAVING');
+      setVaultSyncError(null);
+
+      try {
+        const updatedMeta = await saveEncryptedVault(
+          authUser,
+          vaultKey,
+          vaultMetaRef.current,
+          targetState
+        );
+        vaultMetaRef.current = updatedMeta;
+        setVaultMeta(updatedMeta);
+        lastSavedJsonRef.current = serialized;
+        setVaultSyncStatus('SYNCED');
+        if (!silent) {
+          showNotification('Cofre criptografado e salvo no Firebase.');
+        }
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Falha ao salvar cofre criptografado na nuvem.';
+        setVaultSyncStatus('ERROR');
+        setVaultSyncError(msg);
+        if (!silent) {
+          showNotification('Erro ao salvar na nuvem. Verifique Cofre & Ajustes.');
+        }
+      } finally {
+        isSavingRef.current = false;
+      }
+    },
+    [authUser, vaultKey, showNotification]
+  );
+
+  useEffect(() => {
+    if (gateState !== 'UNLOCKED' || !authUser || !vaultKey) return;
+    const serialized = JSON.stringify(state);
+    if (serialized === lastSavedJsonRef.current) return;
+
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      flushEncryptedSave(state, true);
+    }, 1200);
+
+    return () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, [state, gateState, authUser, vaultKey, flushEncryptedSave]);
+
+  // 3. Automatic Inactivity Lock (Clears CryptoKey & decrypted data from RAM after 30m idle)
+  const handleLockVault = useCallback(() => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setVaultKey(null);
+    setState(StorageService.buildEmptyPersonalState());
+    lastSavedJsonRef.current = '';
+    setAuthError(null);
+    setGateState('LOCKED_VAULT');
+  }, []);
+
+  useEffect(() => {
+    if (gateState !== 'UNLOCKED') return;
+
+    let idleTimer = window.setTimeout(handleLockVault, AUTO_LOCK_IDLE_MS);
+    const resetIdleTimer = () => {
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(handleLockVault, AUTO_LOCK_IDLE_MS);
+    };
+
+    window.addEventListener('pointerdown', resetIdleTimer, { passive: true });
+    window.addEventListener('keydown', resetIdleTimer, { passive: true });
+    return () => {
+      window.clearTimeout(idleTimer);
+      window.removeEventListener('pointerdown', resetIdleTimer);
+      window.removeEventListener('keydown', resetIdleTimer);
+    };
+  }, [gateState, handleLockVault]);
+
+  // 4. Auth & Vault Actions
+  const handleSignInWithGoogle = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    setUnauthorizedEmail(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Login cancelado antes da confirmação.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('O navegador bloqueou o popup do Google. Permita popups para entrar.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Falha na autenticação Google.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setVaultKey(null);
+    setVaultMeta(null);
+    setState(StorageService.buildEmptyPersonalState());
+    lastSavedJsonRef.current = '';
+    setAuthError(null);
+    await signOut(auth);
+    setGateState('SIGNED_OUT');
+  };
+
+  const handleCreateVault = async (passphrase: string, initialChoice: InitialDatasetChoice) => {
+    if (!authUser) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      let initialState: AppState;
+      if (initialChoice === 'LOCAL_MIGRATION') {
+        initialState =
+          StorageService.loadLegacyLocalPlaintext() || StorageService.buildEmptyPersonalState();
+      } else if (initialChoice === 'DEMO') {
+        initialState = StorageService.buildDemoState();
+      } else {
+        initialState = StorageService.buildEmptyPersonalState();
+      }
+
+      const session = await createEncryptedVault(authUser, passphrase, initialState);
+      vaultMetaRef.current = session.vault;
+      setVaultMeta(session.vault);
+      setVaultKey(session.key);
+      setState(session.state);
+      lastSavedJsonRef.current = JSON.stringify(session.state);
+      setVaultSyncStatus('SYNCED');
+      setGateState('UNLOCKED');
+      showNotification('Cofre criptografado criado e sincronizado com sucesso.');
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : 'Falha ao criar cofre criptografado.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleUnlockVault = async (passphrase: string) => {
+    if (!authUser || !vaultMeta) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const session = await unlockEncryptedVault(authUser, passphrase, vaultMeta);
+      vaultMetaRef.current = session.vault;
+      setVaultKey(session.key);
+      setState(session.state);
+      lastSavedJsonRef.current = JSON.stringify(session.state);
+      setVaultSyncStatus('SYNCED');
+      setGateState('UNLOCKED');
+    } catch (err: unknown) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Chave incorreta. Nenhum dado foi exposto.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRotateVaultPassphrase = async (newPassphrase: string) => {
+    if (!authUser || !vaultMetaRef.current) return;
+    const rotated = await rotateVaultPassphrase(
+      authUser,
+      vaultMetaRef.current,
+      state,
+      newPassphrase
+    );
+    vaultMetaRef.current = rotated.vault;
+    setVaultMeta(rotated.vault);
+    setVaultKey(rotated.key);
+    lastSavedJsonRef.current = JSON.stringify(state);
+    setVaultSyncStatus('SYNCED');
+    showNotification('Chave do cofre rotacionada e dados recriptografados na nuvem.');
+  };
+
+  const handleImportState = (imported: AppState) => {
+    setState(imported);
+    showNotification('Backup importado. Salvando versão criptografada na nuvem...');
+  };
 
   const toggleTheme = () => {
     const nextTheme: ThemeMode = theme === 'dark' ? 'light' : 'dark';
     setTheme(nextTheme);
-    setState((prev) => ({
-      ...prev,
-      userProfile: {
-        ...prev.userProfile,
-        theme: nextTheme,
-      },
-    }));
   };
 
-  const showNotification = (msg: string) => {
-    setNotification(msg);
-    setTimeout(() => {
-      setNotification((curr) => (curr === msg ? null : curr));
-    }, 4000);
-  };
+  // =========================================================================
+  // FINANCIAL DOMAIN HANDLERS (Only reachable when Vault is UNLOCKED)
+  // =========================================================================
 
-  // 1. Transaction creation (Single or Installments + Receivables)
   const handleSaveTransaction = (
     tx: Transaction,
     additional?: {
@@ -119,20 +406,18 @@ export default function App() {
     showNotification(
       tx.isIncomplete
         ? `Lançamento rápido salvo. Pendência adicionada à Central de Pendências.`
-        : `Lançamento "${tx.description}" registrado com sucesso.`
+        : `Lançamento "${tx.description}" registrado.`
     );
   };
 
-  // 2. Voiding transaction (Audit-safe, never destructive)
   const handleVoidTransaction = (id: string) => {
     setState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) => (t.id === id ? { ...t, status: 'VOIDED' } : t)),
     }));
-    showNotification('Lançamento estornado com sucesso (histórico preservado).');
+    showNotification('Lançamento estornado (histórico preservado).');
   };
 
-  // 3. Resolve Pendency
   const handleResolvePendency = (
     transactionId: string,
     updates: {
@@ -159,11 +444,10 @@ export default function App() {
     showNotification(
       updates.markAsUnknown
         ? 'Lançamento marcado como Desconhecido (pendência concluída).'
-        : 'Pendência resolvida com sucesso.'
+        : 'Pendência resolvida.'
     );
   };
 
-  // 4. Bank Accounts CRUD (ContasView)
   const handleAddAccount = (account: FinancialAccount) => {
     setState((prev) => ({
       ...prev,
@@ -180,7 +464,6 @@ export default function App() {
     showNotification('Conta bancária removida.');
   };
 
-  // 5. Goals & Budgets CRUD (PlanningView)
   const handleAddGoal = (goal: SavingsGoal) => {
     setState((prev) => ({
       ...prev,
@@ -213,19 +496,6 @@ export default function App() {
     showNotification(`Orçamento de "${budget.category}" atualizado.`);
   };
 
-  // 6. User Profile editing (PerfilView)
-  const handleUpdateProfile = (profile: UserProfile) => {
-    setState((prev) => ({
-      ...prev,
-      userProfile: profile,
-    }));
-    if (profile.theme && profile.theme !== theme) {
-      setTheme(profile.theme);
-    }
-    showNotification('Perfil atualizado com sucesso.');
-  };
-
-  // 7. Google Calendar Sincronização
   const handleSyncGoogleCalendar = async () => {
     setIsSyncing(true);
     try {
@@ -246,21 +516,21 @@ export default function App() {
       }));
 
       showNotification(`Sincronização Google concluída: ${result.syncedCount} eventos sincronizados.`);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
       setState((prev) => ({
         ...prev,
         googleSettings: {
           ...prev.googleSettings,
-          lastSyncError: err.message || 'Falha na sincronização',
+          lastSyncError: msg,
         },
       }));
-      showNotification(`Erro de sincronização: ${err.message || err}`);
+      showNotification(`Erro de sincronização: ${msg}`);
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // 8. Confirm detected shift from Google Calendar
   const handleConfirmGoogleShift = (shift: DetectedShiftEvent) => {
     const { receivable, calendarEvent } = GoogleIntegrationsService.convertShiftToReceivable(shift);
     setState((prev) => ({
@@ -271,7 +541,6 @@ export default function App() {
     showNotification(`Plantão confirmado: Recebível gerado para ${shift.hospitalOrClient}.`);
   };
 
-  // 9. Reconcile completed shift
   const handleReconcileShiftAsReceived = (event: CalendarEvent) => {
     const checkingAcc = state.accounts.find((a) => a.type === 'CHECKING') || state.accounts[0];
     if (!checkingAcc) {
@@ -312,10 +581,6 @@ export default function App() {
     showNotification(`Plantão reconciliado e valor depositado em ${checkingAcc.name}.`);
   };
 
-  // =========================================================================
-  // 10. INVESTIMENTOS & MOTOR DE APORTES MENSAIS
-  // =========================================================================
-
   const handleUpdateAssetInline = (
     ticker: FixedPortfolioTicker,
     updates: InlineAssetOverride
@@ -347,7 +612,6 @@ export default function App() {
         };
       });
 
-      // If inline dividend-per-share changed, sync current month's dividend record cleanly
       let updatedDividends = prev.monthlyDividends;
       if (updates.lastDividendPerShareCents !== undefined) {
         const targetAsset = updatedInvestments.find((a) => a.ticker === ticker);
@@ -388,7 +652,7 @@ export default function App() {
       };
     });
 
-    showNotification(`${ticker} atualizado localmente.`);
+    showNotification(`${ticker} atualizado.`);
   };
 
   const handleUpdateEngineSettings = (updates: Partial<InvestmentEngineSettings>) => {
@@ -408,13 +672,11 @@ export default function App() {
     const warnings: string[] = [];
 
     try {
-      // 1. Official BCB Selic API (24h cache, force refresh on button click)
       const selicRes = await fetchSelicBCB(true);
       if (!selicRes.ok && selicRes.error) {
         warnings.push(selicRes.error);
       }
 
-      // 2. Google Sheets published CSV (if configured)
       const csvUrl = (overrideCsvUrl ?? state.investmentEngine.sheetsCsvUrl).trim();
       let sheetsRowsCount = 0;
       let parsedRows: Awaited<ReturnType<typeof fetchGoogleSheetsMarketCsv>>['rows'] = [];
@@ -429,7 +691,7 @@ export default function App() {
         }
       } else {
         warnings.push(
-          'Nenhuma URL CSV do Google Sheets configurada. Selic consultada no BCB; cotações salvas localmente foram mantidas.'
+          'Nenhuma URL CSV do Google Sheets configurada. Selic consultada no BCB; cotações salvas foram mantidas.'
         );
       }
 
@@ -461,7 +723,6 @@ export default function App() {
           };
         });
 
-        // Update monthly dividends from synced CSV if dividend column provided
         let updatedDividends = [...prev.monthlyDividends];
         for (const row of parsedRows) {
           if (row.ultimoDividendoCotaCents !== null && row.ultimoDividendoCotaCents > 0) {
@@ -497,9 +758,15 @@ export default function App() {
           monthlyDividends: updatedDividends,
           investmentEngine: {
             ...prev.investmentEngine,
-            selicAnnualPct: selicRes.ok && selicRes.ratePct ? selicRes.ratePct : prev.investmentEngine.selicAnnualPct,
+            selicAnnualPct:
+              selicRes.ok && selicRes.ratePct
+                ? selicRes.ratePct
+                : prev.investmentEngine.selicAnnualPct,
             selicSource: selicRes.ok ? 'BCB' : prev.investmentEngine.selicSource,
-            selicUpdatedAt: selicRes.ok && selicRes.fetchedAt ? selicRes.fetchedAt : prev.investmentEngine.selicUpdatedAt,
+            selicUpdatedAt:
+              selicRes.ok && selicRes.fetchedAt
+                ? selicRes.fetchedAt
+                : prev.investmentEngine.selicUpdatedAt,
             sheetsCsvUrl: csvUrl,
             lastMarketSyncAt: now,
             lastMarketSyncError: warnings.length > 0 ? warnings.join(' ') : null,
@@ -766,11 +1033,14 @@ export default function App() {
           }))
         : [];
 
-      // Consume current month's flagged sales once allocated so they aren't double-counted
       const currentYm = dateIso.slice(0, 7);
       const updatedSales = prev.investmentSales.map((s) =>
         s.date.startsWith(currentYm) && s.directToFunnel
-          ? { ...s, directToFunnel: false, notes: `${s.notes ? `${s.notes} · ` : ''}Aportado em ${dateIso}` }
+          ? {
+              ...s,
+              directToFunnel: false,
+              notes: `${s.notes ? `${s.notes} · ` : ''}Aportado em ${dateIso}`,
+            }
           : s
       );
 
@@ -783,12 +1053,13 @@ export default function App() {
     });
 
     const summaryText = ordens
-      .map((o) => (o.isExchangeTraded ? `${o.cotasInteiras}× ${o.ticker}` : `RF ${formatCurrency(o.valorEstimadoCents)}`))
+      .map((o) =>
+        o.isExchangeTraded ? `${o.cotasInteiras}× ${o.ticker}` : `RF ${formatCurrency(o.valorEstimadoCents)}`
+      )
       .join(' + ');
     showNotification(`Aporte confirmado e gravado na carteira: ${summaryText}.`);
   };
 
-  // 11. Update Google settings
   const handleUpdateGoogleSettings = (newSettings: GoogleIntegrationSettings) => {
     setState((prev) => ({
       ...prev,
@@ -797,39 +1068,54 @@ export default function App() {
     showNotification('Configurações de integração salvas.');
   };
 
-  // 12. Reset / Clear data
   const handleResetData = () => {
-    const defaultData = StorageService.resetToDefault();
-    setState(defaultData);
-    showNotification('Dados de demonstração restaurados.');
+    setState(StorageService.buildDemoState());
+    showNotification('Dados de demonstração carregados no cofre.');
   };
 
   const handleClearData = () => {
-    const emptyData = StorageService.clearAll();
-    setState(emptyData);
-    showNotification('Todos os registros foram apagados.');
+    setState(StorageService.buildEmptyPersonalState());
+    showNotification('Todos os registros foram zerados.');
   };
 
-  // Pending count for incomplete records requiring triage
+  // =========================================================================
+  // AUTH & VAULT GATE RENDERING
+  // =========================================================================
+  if (gateState !== 'UNLOCKED') {
+    return (
+      <VaultAuthGate
+        mode={gateState}
+        userEmail={authUser?.email}
+        unauthorizedEmail={unauthorizedEmail}
+        vaultMeta={vaultMeta}
+        hasLegacyLocalData={StorageService.hasLegacyLocalPlaintext()}
+        isBusy={authBusy}
+        errorMessage={authError}
+        onSignInWithGoogle={handleSignInWithGoogle}
+        onSignOut={handleSignOut}
+        onCreateVault={handleCreateVault}
+        onUnlockVault={handleUnlockVault}
+      />
+    );
+  }
+
   const pendingCount = state.transactions.filter(
     (t) => t.isIncomplete && (t.resolutionStatus === 'UNRESOLVED' || !t.resolutionStatus)
   ).length;
 
   return (
     <div className="min-h-screen bg-[#F7F7F5] dark:bg-[#050505] text-[#111111] dark:text-[#F5F5F5] flex flex-col transition-colors duration-200">
-      {/* Header */}
       <Header
-        state={state}
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenQuickAdd={() => setIsQuickAddOpen(true)}
         onNavigateTab={setCurrentTab}
+        onLockVault={handleLockVault}
+        vaultSyncStatus={vaultSyncStatus}
         pendingCount={pendingCount}
       />
 
-      {/* Main Container */}
       <div className="flex-1 flex w-full">
-        {/* Desktop Sidebar & Mobile Bottom Navigation */}
         <Navigation
           currentTab={currentTab}
           onSelectTab={setCurrentTab}
@@ -837,7 +1123,6 @@ export default function App() {
           pendingCount={pendingCount}
         />
 
-        {/* Dynamic Main View Content Area */}
         <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full min-w-0">
           {currentTab === 'overview' && (
             <OverviewView
@@ -857,10 +1142,7 @@ export default function App() {
           )}
 
           {currentTab === 'fluxo' && (
-            <FluxoView
-              state={state}
-              onNavigateTab={setCurrentTab}
-            />
+            <FluxoView state={state} onNavigateTab={setCurrentTab} />
           )}
 
           {currentTab === 'activity' && (
@@ -915,29 +1197,26 @@ export default function App() {
           {currentTab === 'settings' && (
             <SettingsView
               state={state}
+              ownerEmail={authUser?.email || ''}
+              vaultMeta={vaultMeta}
+              vaultSyncStatus={vaultSyncStatus}
+              vaultSyncError={vaultSyncError}
+              onSaveVaultNow={() => flushEncryptedSave(state, false)}
+              onLockVault={handleLockVault}
+              onSignOut={handleSignOut}
+              onRotateVaultPassphrase={handleRotateVaultPassphrase}
+              onImportState={handleImportState}
               onUpdateGoogleSettings={handleUpdateGoogleSettings}
               onSyncGoogleCalendar={handleSyncGoogleCalendar}
               onResetData={handleResetData}
               onClearData={handleClearData}
-              isSyncing={isSyncing}
-            />
-          )}
-
-          {currentTab === 'perfil' && (
-            <PerfilView
-              state={state}
-              theme={theme}
-              onToggleTheme={toggleTheme}
-              onUpdateProfile={handleUpdateProfile}
-              onResetData={handleResetData}
-              onClearData={handleClearData}
               showNotification={showNotification}
+              isSyncing={isSyncing}
             />
           )}
         </main>
       </div>
 
-      {/* Quick Add Floating Modal */}
       <QuickAddModal
         isOpen={isQuickAddOpen}
         onClose={() => setIsQuickAddOpen(false)}
@@ -945,7 +1224,6 @@ export default function App() {
         onSaveTransaction={handleSaveTransaction}
       />
 
-      {/* Sober Stoic Toast Notification */}
       {notification && (
         <div
           role="status"

@@ -7,9 +7,8 @@ import {
   CalendarDays,
   PieChart,
   Target,
-  Settings,
+  ShieldCheck,
   AlertCircle,
-  User,
   Plus,
 } from 'lucide-react';
 
@@ -22,8 +21,7 @@ export type TabType =
   | 'investments'
   | 'planning'
   | 'pendencias'
-  | 'settings'
-  | 'perfil';
+  | 'settings';
 
 interface NavigationProps {
   currentTab: TabType;
@@ -50,8 +48,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
   const secondaryNavItems = [
     { id: 'pendencias' as TabType, label: 'Pendências', icon: AlertCircle, badge: pendingCount },
-    { id: 'settings' as TabType, label: 'Integrações', icon: Settings },
-    { id: 'perfil' as TabType, label: 'Perfil', icon: User },
+    { id: 'settings' as TabType, label: 'Cofre & Ajustes', icon: ShieldCheck },
   ];
 
   return (
@@ -85,7 +82,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             })}
           </nav>
 
-          <nav aria-label="Sistema e perfil" className="space-y-0.5 pt-4 border-t border-[#E5E5E0] dark:border-[#222225]">
+          <nav aria-label="Sistema e cofre" className="space-y-0.5 pt-4 border-t border-[#E5E5E0] dark:border-[#222225]">
             {secondaryNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = currentTab === item.id;
@@ -120,8 +117,8 @@ export const Navigation: React.FC<NavigationProps> = ({
         </div>
 
         <div className="pt-4 border-t border-[#E5E5E0] dark:border-[#222225] px-3 text-[11px] text-[#98989D] dark:text-[#5A5A5E] flex items-center justify-between font-mono">
-          <span>BRL</span>
-          <span>pt-BR</span>
+          <span>AES-256</span>
+          <span>BRL · pt-BR</span>
         </div>
       </aside>
 
@@ -193,15 +190,15 @@ export const Navigation: React.FC<NavigationProps> = ({
 
         <button
           type="button"
-          onClick={() => onSelectTab(pendingCount > 0 ? 'pendencias' : 'perfil')}
+          onClick={() => onSelectTab(pendingCount > 0 ? 'pendencias' : 'settings')}
           className={`flex flex-col items-center gap-0.5 py-1 px-2 text-[10px] cursor-pointer ${
-            currentTab === 'pendencias' || currentTab === 'perfil' || currentTab === 'planning'
+            currentTab === 'pendencias' || currentTab === 'settings' || currentTab === 'planning'
               ? 'text-[#111111] dark:text-white font-semibold'
               : 'text-[#8E8E93] dark:text-[#636366]'
           }`}
         >
-          <User className="w-5 h-5" />
-          <span>Mais</span>
+          <ShieldCheck className="w-5 h-5" />
+          <span>Cofre</span>
         </button>
       </nav>
     </>

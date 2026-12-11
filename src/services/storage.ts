@@ -38,6 +38,7 @@ export interface AppState {
 }
 
 const STORAGE_KEY = 'aureum_state_v4';
+const THEME_STORAGE_KEY = 'aureum_theme';
 
 function getCurrentYearMonth(): string {
   const now = new Date();
@@ -51,9 +52,9 @@ function buildInitialSeedData(): AppState {
   return {
     userProfile: {
       name: 'Pedro Henrique Reis',
-      email: 'pedroh.reis@icloud.com',
-      occupation: 'Médico Residente / Especialista',
-      documentOrCRM: 'CRM-SP 214.890',
+      email: 'pedro.reis.md@gmail.com',
+      occupation: 'Médico',
+      documentOrCRM: '',
       theme: 'dark',
       locale: 'pt-BR',
       timezone: 'America/Sao_Paulo',
@@ -774,8 +775,8 @@ function buildInitialSeedData(): AppState {
     ],
 
     googleSettings: {
-      isConnected: true,
-      connectedAccountEmail: 'pedroh.reis@icloud.com',
+      isConnected: false,
+      connectedAccountEmail: null,
       grantedScopes: [
         'https://www.googleapis.com/auth/calendar.app.created',
         'https://www.googleapis.com/auth/calendar.events.readonly',
@@ -809,54 +810,95 @@ function buildInitialSeedData(): AppState {
 export const INITIAL_SEED_DATA: AppState = buildInitialSeedData();
 
 export class StorageService {
-  static load(): AppState {
+  static loadTheme(): 'dark' | 'light' {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  }
+
+  static saveTheme(theme: 'dark' | 'light'): void {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota errors for UI preference
+    }
+  }
+
+  static hasLegacyLocalPlaintext(): boolean {
+    try {
+      return Boolean(localStorage.getItem(STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  }
+
+  static loadLegacyLocalPlaintext(): AppState | null {
     try {
       const serialized = localStorage.getItem(STORAGE_KEY);
-      if (!serialized) {
-        const fresh = buildInitialSeedData();
-        this.save(fresh);
-        return fresh;
-      }
+      if (!serialized) return null;
       const parsed = JSON.parse(serialized) as Partial<AppState>;
-      const defaults = buildInitialSeedData();
-      return {
-        ...defaults,
-        ...parsed,
-        userProfile: parsed.userProfile || defaults.userProfile,
-        investmentEngine: {
-          ...defaults.investmentEngine,
-          ...(parsed.investmentEngine || {}),
-        },
-        monthlyDividends: Array.isArray(parsed.monthlyDividends)
-          ? parsed.monthlyDividends
-          : defaults.monthlyDividends,
-        investmentSales: Array.isArray(parsed.investmentSales)
-          ? parsed.investmentSales
-          : defaults.investmentSales,
-      };
-    } catch (e) {
-      console.warn('Error loading Aureum state from localStorage:', e);
-      return buildInitialSeedData();
+      return this.hydrateState(parsed);
+    } catch {
+      return null;
     }
   }
 
-  static save(state: AppState): void {
+  static purgeLegacyLocalPlaintext(): void {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (e) {
-      console.error('Error saving Aureum state to localStorage:', e);
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem('aureum_state_v3');
+      localStorage.removeItem('aureum_state_v2');
+      localStorage.removeItem('aureum_state_v1');
+    } catch {
+      // Ignore storage cleanup errors
     }
   }
 
-  static resetToDefault(): AppState {
-    const fresh = buildInitialSeedData();
-    this.save(fresh);
-    return fresh;
+  static hydrateState(parsed: Partial<AppState>): AppState {
+    const defaults = buildInitialSeedData();
+    return {
+      ...defaults,
+      ...parsed,
+      userProfile: parsed.userProfile || defaults.userProfile,
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      creditCards: Array.isArray(parsed.creditCards) ? parsed.creditCards : [],
+      calendarEvents: Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [],
+      receivables: Array.isArray(parsed.receivables) ? parsed.receivables : [],
+      investments:
+        Array.isArray(parsed.investments) && parsed.investments.length > 0
+          ? parsed.investments
+          : defaults.investments.map((a) => ({
+              ...a,
+              quantity: a.ticker === 'RF' ? 1 : 0,
+              costBasisCents: 0,
+              currentPriceCents: a.ticker === 'RF' ? 0 : a.currentPriceCents,
+              lastDividendPerShareCents: 0,
+            })),
+      investmentEngine: {
+        ...defaults.investmentEngine,
+        ...(parsed.investmentEngine || {}),
+      },
+      monthlyDividends: Array.isArray(parsed.monthlyDividends) ? parsed.monthlyDividends : [],
+      investmentSales: Array.isArray(parsed.investmentSales) ? parsed.investmentSales : [],
+      budgets: Array.isArray(parsed.budgets) ? parsed.budgets : [],
+      goals: Array.isArray(parsed.goals) ? parsed.goals : [],
+      googleSettings: parsed.googleSettings
+        ? { ...defaults.googleSettings, ...parsed.googleSettings }
+        : defaults.googleSettings,
+    };
   }
 
-  static clearAll(): AppState {
+  static buildDemoState(): AppState {
+    return buildInitialSeedData();
+  }
+
+  static buildEmptyPersonalState(): AppState {
     const defaults = buildInitialSeedData();
-    const emptyState: AppState = {
+    return {
       userProfile: defaults.userProfile,
       accounts: [],
       transactions: [],
@@ -868,6 +910,7 @@ export class StorageService {
         quantity: a.ticker === 'RF' ? 1 : 0,
         costBasisCents: 0,
         currentPriceCents: a.ticker === 'RF' ? 0 : a.currentPriceCents,
+        lastDividendPerShareCents: 0,
       })),
       investmentEngine: defaults.investmentEngine,
       monthlyDividends: [],
@@ -881,21 +924,17 @@ export class StorageService {
         lastSyncTimestamp: null,
       },
     };
-    this.save(emptyState);
-    return emptyState;
   }
 
-  static exportJSON(): string {
-    const state = this.load();
+  static exportJSON(state: AppState): string {
     return JSON.stringify(state, null, 2);
   }
 
-  static importJSON(jsonString: string): AppState {
-    const parsed = JSON.parse(jsonString) as AppState;
-    if (!parsed.accounts || !parsed.transactions) {
+  static parseImportedJSON(jsonString: string): AppState {
+    const parsed = JSON.parse(jsonString) as Partial<AppState>;
+    if (!parsed || !Array.isArray(parsed.accounts) || !Array.isArray(parsed.transactions)) {
       throw new Error('Arquivo de backup inválido para Aureum.');
     }
-    this.save(parsed);
-    return parsed;
+    return this.hydrateState(parsed);
   }
 }

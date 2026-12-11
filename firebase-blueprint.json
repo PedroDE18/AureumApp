@@ -1,0 +1,108 @@
+{
+  "entities": {
+    "EncryptedVault": {
+      "title": "EncryptedVault",
+      "description": "Single-owner client-side encrypted financial vault (AES-256-GCM + PBKDF2-SHA256) for Aureum personal finance state.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID of the single authorized owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254,
+          "description": "Verified owner email address authorized to access this personal vault."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Vault envelope schema version (currently 1)."
+        },
+        "kdfAlgorithm": {
+          "type": "string",
+          "enum": ["PBKDF2-SHA256"],
+          "maxLength": 32,
+          "description": "Key derivation function used on the client to derive the AES key."
+        },
+        "kdfIterations": {
+          "type": "integer",
+          "description": "Number of PBKDF2 iterations (between 100000 and 1000000)."
+        },
+        "saltB64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9+/=]+$",
+          "description": "Base64-encoded 128-bit cryptographic salt for PBKDF2 key derivation."
+        },
+        "cipherAlgorithm": {
+          "type": "string",
+          "enum": ["AES-256-GCM"],
+          "maxLength": 32,
+          "description": "Authenticated symmetric cipher used on the client."
+        },
+        "ivB64": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9+/=]+$",
+          "description": "Base64-encoded 96-bit random initialization vector generated fresh on every write."
+        },
+        "ciphertextB64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 850000,
+          "pattern": "^[A-Za-z0-9+/=]+$",
+          "description": "Base64-encoded AES-256-GCM ciphertext + auth tag of the encrypted financial state."
+        },
+        "payloadChecksum": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Lowercase hex SHA-256 digest of ciphertextB64 for integrity auditing."
+        },
+        "revision": {
+          "type": "integer",
+          "description": "Monotonically increasing integer revision counter preventing stale overwrites."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp (immutable after creation)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last update timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "ownerEmail",
+        "schemaVersion",
+        "kdfAlgorithm",
+        "kdfIterations",
+        "saltB64",
+        "cipherAlgorithm",
+        "ivB64",
+        "ciphertextB64",
+        "payloadChecksum",
+        "revision",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/vaults/{vaultId}": {
+      "schema": { "$ref": "#/entities/EncryptedVault" },
+      "description": "Single-owner encrypted financial vault keyed strictly by request.auth.uid; only the verified owner email may read or write."
+    }
+  }
+}

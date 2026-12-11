@@ -1,37 +1,29 @@
 import React from 'react';
-import { Plus, Sun, Moon } from 'lucide-react';
-import { AppState } from '../services/storage';
+import { Plus, Sun, Moon, Lock, Cloud, CloudOff, RefreshCw } from 'lucide-react';
 import { ThemeMode } from '../types';
 import { TabType } from './Navigation';
 
+export type VaultSyncStatus = 'SYNCED' | 'SAVING' | 'ERROR';
+
 interface HeaderProps {
-  state: AppState;
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenQuickAdd: () => void;
   onNavigateTab: (tab: TabType) => void;
+  onLockVault: () => void;
+  vaultSyncStatus: VaultSyncStatus;
   pendingCount: number;
 }
 
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'AU';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
 export const Header: React.FC<HeaderProps> = ({
-  state,
   theme,
   onToggleTheme,
   onOpenQuickAdd,
   onNavigateTab,
+  onLockVault,
+  vaultSyncStatus,
   pendingCount,
 }) => {
-  const fullName = state.userProfile?.name || 'Usuário';
-  const firstName = fullName.trim().split(/\s+/)[0] || 'Perfil';
-  const initials = getInitials(fullName);
-
   return (
     <header className="sticky top-0 z-30 bg-[#F7F7F5]/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-[#E5E5E0] dark:border-[#222225] px-4 md:px-8 h-14 flex items-center justify-between gap-4 transition-colors">
       {/* Brand Wordmark — Pure Stoic Editorial Typography */}
@@ -44,7 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
       </button>
 
       {/* Right Action Zone */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         {pendingCount > 0 && (
           <button
             type="button"
@@ -54,6 +46,31 @@ export const Header: React.FC<HeaderProps> = ({
             {pendingCount} {pendingCount === 1 ? 'Pendência' : 'Pendências'}
           </button>
         )}
+
+        {/* Quiet Cloud Vault Sync Button */}
+        <button
+          type="button"
+          onClick={() => onNavigateTab('settings')}
+          title="Status do cofre criptografado na nuvem"
+          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          {vaultSyncStatus === 'SAVING' ? (
+            <>
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>Salvando...</span>
+            </>
+          ) : vaultSyncStatus === 'ERROR' ? (
+            <>
+              <CloudOff className="w-3.5 h-3.5 text-[#991B1B] dark:text-[#F87171]" />
+              <span className="text-[#991B1B] dark:text-[#F87171]">Falha sync</span>
+            </>
+          ) : (
+            <>
+              <Cloud className="w-3.5 h-3.5 text-[#166534] dark:text-[#4ADE80]" />
+              <span>Criptografado</span>
+            </>
+          )}
+        </button>
 
         <button
           type="button"
@@ -66,14 +83,13 @@ export const Header: React.FC<HeaderProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigateTab('perfil')}
-          aria-label={`Abrir perfil de ${fullName}`}
-          className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          onClick={onLockVault}
+          aria-label="Bloquear cofre"
+          title="Bloquear cofre e limpar chave da memória"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#EBEBE6] dark:hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <span className="w-6 h-6 rounded-full bg-[#111111] dark:bg-[#27272A] text-white dark:text-[#F5F5F5] flex items-center justify-center font-mono text-[10px] font-semibold">
-            {initials}
-          </span>
-          <span className="hidden sm:inline">{firstName}</span>
+          <Lock className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Bloquear</span>
         </button>
 
         <button

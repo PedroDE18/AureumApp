@@ -1,0 +1,200 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // GLOBAL SAFETY NET — Default Deny Catch-All (Pillar 1 / Phase 4.1)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HARDENED PRIMITIVES (Phase 3)
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Single-owner Zero-Trust identity gate:
+    // Strictly requires verified Google sign-in matching the authorized personal owner email.
+    function isVerifiedOwner() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'pedro.reis.md@gmail.com';
+    }
+
+    function isOwnerPath(vaultId) {
+      return isValidId(vaultId) && vaultId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINT — Synchronized verbatim with firebase-blueprint.json
+    // =========================================================================
+    function isValidEncryptedVault(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'ownerEmail',
+          'schemaVersion',
+          'kdfAlgorithm',
+          'kdfIterations',
+          'saltB64',
+          'cipherAlgorithm',
+          'ivB64',
+          'ciphertextB64',
+          'payloadChecksum',
+          'revision',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'ownerEmail',
+          'schemaVersion',
+          'kdfAlgorithm',
+          'kdfIterations',
+          'saltB64',
+          'cipherAlgorithm',
+          'ivB64',
+          'ciphertextB64',
+          'payloadChecksum',
+          'revision',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.ownerEmail is string
+        && data.ownerEmail.size() >= 5
+        && data.ownerEmail.size() <= 254
+        && data.ownerEmail == 'pedro.reis.md@gmail.com'
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
+        && data.kdfAlgorithm is string
+        && data.kdfAlgorithm.size() <= 32
+        && data.kdfAlgorithm == 'PBKDF2-SHA256'
+        && data.kdfIterations is int
+        && data.kdfIterations >= 100000
+        && data.kdfIterations <= 1000000
+        && data.saltB64 is string
+        && data.saltB64.size() >= 16
+        && data.saltB64.size() <= 64
+        && data.saltB64.matches('^[A-Za-z0-9+/=]+$')
+        && data.cipherAlgorithm is string
+        && data.cipherAlgorithm.size() <= 32
+        && data.cipherAlgorithm == 'AES-256-GCM'
+        && data.ivB64 is string
+        && data.ivB64.size() >= 12
+        && data.ivB64.size() <= 32
+        && data.ivB64.matches('^[A-Za-z0-9+/=]+$')
+        && data.ciphertextB64 is string
+        && data.ciphertextB64.size() >= 16
+        && data.ciphertextB64.size() <= 850000
+        && data.ciphertextB64.matches('^[A-Za-z0-9+/=]+$')
+        && data.payloadChecksum is string
+        && data.payloadChecksum.size() == 64
+        && data.payloadChecksum.matches('^[a-f0-9]{64}$')
+        && data.revision is int
+        && data.revision >= 1
+        && data.revision <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasImmutableVaultHeader() {
+      return incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().schemaVersion == existing().schemaVersion
+        && incoming().kdfAlgorithm == existing().kdfAlgorithm
+        && incoming().cipherAlgorithm == existing().cipherAlgorithm
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    // Action 1: Save newly encrypted financial state (fresh IV + revision + 1)
+    function isSaveVaultDataAction() {
+      return hasImmutableVaultHeader()
+        && incoming().saltB64 == existing().saltB64
+        && incoming().kdfIterations == existing().kdfIterations
+        && incoming().revision == existing().revision + 1
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ivB64',
+          'ciphertextB64',
+          'payloadChecksum',
+          'revision',
+          'updatedAt'
+        ]);
+    }
+
+    // Action 2: Rotate vault passphrase / KDF salt & re-encrypt payload
+    function isRotateVaultKeyAction() {
+      return hasImmutableVaultHeader()
+        && incoming().revision == existing().revision + 1
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kdfIterations',
+          'saltB64',
+          'ivB64',
+          'ciphertextB64',
+          'payloadChecksum',
+          'revision',
+          'updatedAt'
+        ]);
+    }
+
+    // =========================================================================
+    // ENCRYPTED PERSONAL VAULT — /vaults/{vaultId}
+    // Evaluation Order (Denial of Wallet Guard):
+    //   1. Request Auth (isVerifiedOwner)
+    //   2. Path Hardening (isOwnerPath)
+    //   3. Static Blueprint Validation (isValidEncryptedVault)
+    // =========================================================================
+    match /vaults/{vaultId} {
+      allow get: if isVerifiedOwner()
+        && isOwnerPath(vaultId)
+        && (
+          resource == null
+          || (
+            existing().ownerUid == request.auth.uid
+            && existing().ownerEmail == 'pedro.reis.md@gmail.com'
+          )
+        );
+
+      allow list: if false;
+
+      allow create: if isVerifiedOwner()
+        && isOwnerPath(vaultId)
+        && isValidEncryptedVault(incoming())
+        && incoming().revision == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner()
+        && isOwnerPath(vaultId)
+        && isValidEncryptedVault(incoming())
+        && existing().ownerUid == request.auth.uid
+        && (
+          isSaveVaultDataAction() ||
+          isRotateVaultKeyAction()
+        );
+
+      allow delete: if isVerifiedOwner()
+        && isOwnerPath(vaultId)
+        && existing().ownerUid == request.auth.uid
+        && existing().ownerEmail == 'pedro.reis.md@gmail.com';
+    }
+  }
+}
