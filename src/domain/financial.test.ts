@@ -12,8 +12,9 @@ import {
   calculateFlowAnalysis,
   calculateCreditCardLiabilities,
   getDefaultAccount,
+  calculateGoalYield,
 } from './financial';
-import { FinancialAccount, Transaction, InvestmentAsset, CreditCard } from '../types';
+import { FinancialAccount, Transaction, InvestmentAsset, CreditCard, SavingsGoal } from '../types';
 
 test('parseCurrencyToCents handles various Brazilian inputs correctly', () => {
   assert.equal(parseCurrencyToCents('85,50'), 8550);
@@ -282,4 +283,78 @@ test('getDefaultAccount picks the account marked isDefault or falls back to firs
   ];
   assert.equal(getDefaultAccount(accounts)?.id, 'acc_2');
 });
+
+test('calculateGoalYield handles NONE, CDI, SELIC, and FIXED_ANNUAL accurately in integer cents', () => {
+  const baseGoal: SavingsGoal = {
+    id: 'goal_emerg',
+    name: 'Reserva de Emergência',
+    targetCents: 6000000, // R$ 60.000,00
+    currentCents: 1000000, // R$ 10.000,00
+    targetDate: '2027-12-31',
+    category: 'Reserva',
+    color: '#2563EB',
+  };
+
+  // Default (no yieldConfig / NONE)
+  const noneRes = calculateGoalYield(baseGoal, 14.25, '2026-12-01');
+  assert.equal(noneRes.hasYield, false);
+  assert.equal(noneRes.effectiveAnnualRatePct, 0);
+  assert.equal(noneRes.estimatedMonthlyCents, 0);
+  assert.equal(noneRes.estimatedAnnualCents, 0);
+  assert.equal(noneRes.accruedSinceUpdateCents, 0);
+  assert.equal(noneRes.projectedBalanceCents, 1000000);
+
+  // 100% CDI with Selic = 14.25% => CDI = 14.15% a.a.
+  const cdiGoal: SavingsGoal = {
+    ...baseGoal,
+    yieldConfig: {
+      type: 'CDI',
+      ratePct: 100,
+      lastUpdatedDate: '2026-11-01',
+    },
+  };
+  const cdiRes = calculateGoalYield(cdiGoal, 14.25, '2026-12-01');
+  assert.equal(cdiRes.hasYield, true);
+  assert.equal(cdiRes.effectiveAnnualRatePct, 14.15);
+  assert.equal(cdiRes.daysElapsed, 30);
+  assert.equal(cdiRes.estimatedAnnualCents, 141500); // 14.15% of R$ 10.000 = R$ 1.415,00
+  // Monthly compound factor: (1.1415)^(1/12) - 1 ≈ 0.011092 => ~11092 cents
+  assert.ok(cdiRes.estimatedMonthlyCents >= 11085 && cdiRes.estimatedMonthlyCents <= 11100);
+  // 30-day compound factor: (1.1415)^(30/365) - 1 ≈ 0.010935 => ~10935 cents
+  assert.ok(cdiRes.accruedSinceUpdateCents >= 10930 && cdiRes.accruedSinceUpdateCents <= 10945);
+  assert.equal(cdiRes.projectedBalanceCents, 1000000 + cdiRes.accruedSinceUpdateCents);
+  assert.ok(cdiRes.summaryLabel.includes('100% do CDI'));
+
+  // 100% Selic with Selic = 14.25%
+  const selicGoal: SavingsGoal = {
+    ...baseGoal,
+    yieldConfig: {
+      type: 'SELIC',
+      ratePct: 100,
+      lastUpdatedDate: '2026-12-01',
+    },
+  };
+  const selicRes = calculateGoalYield(selicGoal, 14.25, '2026-12-01');
+  assert.equal(selicRes.hasYield, true);
+  assert.equal(selicRes.effectiveAnnualRatePct, 14.25);
+  assert.equal(selicRes.daysElapsed, 0);
+  assert.equal(selicRes.accruedSinceUpdateCents, 0);
+  assert.equal(selicRes.estimatedAnnualCents, 142500);
+
+  // Fixed annual rate 12% a.a.
+  const fixedGoal: SavingsGoal = {
+    ...baseGoal,
+    yieldConfig: {
+      type: 'FIXED_ANNUAL',
+      ratePct: 12,
+      lastUpdatedDate: '2026-11-01',
+    },
+  };
+  const fixedRes = calculateGoalYield(fixedGoal, 14.25, '2026-12-01');
+  assert.equal(fixedRes.hasYield, true);
+  assert.equal(fixedRes.effectiveAnnualRatePct, 12);
+  assert.equal(fixedRes.estimatedAnnualCents, 120000);
+  assert.ok(fixedRes.accruedSinceUpdateCents > 9300 && fixedRes.accruedSinceUpdateCents < 9450);
+});
+
 

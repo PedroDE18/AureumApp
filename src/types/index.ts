@@ -276,6 +276,16 @@ export interface Budget {
   monthYear: string; // YYYY-MM
 }
 
+export type GoalYieldType = 'NONE' | 'CDI' | 'SELIC' | 'FIXED_ANNUAL';
+
+export interface GoalYieldConfig {
+  type: GoalYieldType;
+  /** For CDI/SELIC: % of benchmark (e.g. 100 for 100% CDI). For FIXED_ANNUAL: annual rate % (e.g. 12.5). */
+  ratePct: number;
+  /** Anchor date (YYYY-MM-DD) when the accumulated principal was last updated/capitalized */
+  lastUpdatedDate?: string;
+}
+
 export interface SavingsGoal {
   id: string;
   name: string;
@@ -284,6 +294,7 @@ export interface SavingsGoal {
   targetDate: string;
   category: string;
   color: string;
+  yieldConfig?: GoalYieldConfig;
 }
 
 export interface GoogleIntegrationSettings {

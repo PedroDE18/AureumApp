@@ -765,6 +765,11 @@ function buildInitialSeedData(): AppState {
         targetDate: '2027-06-30',
         category: 'Reserva de Emergência',
         color: '#52525B',
+        yieldConfig: {
+          type: 'CDI',
+          ratePct: 100,
+          lastUpdatedDate: `${ym}-01`,
+        },
       },
       {
         id: 'goal_02',
@@ -774,6 +779,11 @@ function buildInitialSeedData(): AppState {
         targetDate: '2027-09-15',
         category: 'Cofrinho Curto Prazo',
         color: '#71717A',
+        yieldConfig: {
+          type: 'CDI',
+          ratePct: 100,
+          lastUpdatedDate: `${ym}-01`,
+        },
       },
     ],
 

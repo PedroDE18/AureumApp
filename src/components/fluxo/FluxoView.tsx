@@ -24,8 +24,15 @@ export const FluxoView: React.FC<FluxoViewProps> = ({ state, onNavigateTab }) =>
   );
 
   const splitGraphData = useMemo(
-    () => buildSplitCashFlowGraph(state.accounts, state.transactions, startDate, endDate),
-    [state.accounts, state.transactions, startDate, endDate]
+    () =>
+      buildSplitCashFlowGraph(
+        state.accounts,
+        state.transactions,
+        startDate,
+        endDate,
+        state.creditCards
+      ),
+    [state.accounts, state.transactions, startDate, endDate, state.creditCards]
   );
 
   const savingsRate =

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Plus,
   Edit3,
@@ -6,10 +6,15 @@ import {
   X,
   Check,
   AlertTriangle,
+  TrendingUp,
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
-import { formatCurrency, parseCurrencyToCents } from '../../domain/financial';
-import { SavingsGoal, Budget } from '../../types';
+import {
+  calculateGoalYield,
+  formatCurrency,
+  parseCurrencyToCents,
+} from '../../domain/financial';
+import { SavingsGoal, Budget, GoalYieldType } from '../../types';
 
 interface PlanningViewProps {
   state: AppState;
@@ -27,7 +32,9 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
   onDeleteGoal,
   onUpdateBudget,
 }) => {
-  const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const currentMonthPrefix = todayIso.slice(0, 7);
+  const selicAnnualPct = state.investmentEngine?.selicAnnualPct ?? 14.25;
 
   // Goal modal states
   const [isGoalModalOpen, setIsGoalModalOpen] = useState(false);
@@ -37,6 +44,9 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
   const [goalCurrentInput, setGoalCurrentInput] = useState('');
   const [goalTargetInput, setGoalTargetInput] = useState('');
   const [goalDate, setGoalDate] = useState('2027-12-31');
+  const [goalYieldType, setGoalYieldType] = useState<GoalYieldType>('NONE');
+  const [goalYieldRateInput, setGoalYieldRateInput] = useState('100');
+  const [goalYieldAnchorDate, setGoalYieldAnchorDate] = useState(todayIso);
   const [goalError, setGoalError] = useState<string | null>(null);
   const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(null);
 
@@ -54,6 +64,58 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
     }
   });
 
+  const goalsWithYield = useMemo(
+    () =>
+      state.goals.map((goal) => ({
+        goal,
+        projection: calculateGoalYield(goal, selicAnnualPct, todayIso),
+      })),
+    [state.goals, selicAnnualPct, todayIso]
+  );
+
+  const totalGoalsCurrentCents = goalsWithYield.reduce(
+    (sum, item) => sum + item.goal.currentCents,
+    0
+  );
+  const totalGoalsMonthlyYieldCents = goalsWithYield.reduce(
+    (sum, item) => sum + item.projection.estimatedMonthlyCents,
+    0
+  );
+
+  // Live preview inside Goal Modal
+  const modalPreviewProjection = useMemo(() => {
+    const parsedRate = parseFloat(goalYieldRateInput.replace(',', '.')) || 0;
+    const draftGoal: SavingsGoal = {
+      id: 'preview',
+      name: goalName || 'Meta',
+      category: goalCategory,
+      currentCents: Math.max(0, parseCurrencyToCents(goalCurrentInput)),
+      targetCents: Math.max(1, parseCurrencyToCents(goalTargetInput)),
+      targetDate: goalDate,
+      color: '#3F3F46',
+      yieldConfig:
+        goalYieldType !== 'NONE'
+          ? {
+              type: goalYieldType,
+              ratePct: parsedRate,
+              lastUpdatedDate: goalYieldAnchorDate || todayIso,
+            }
+          : { type: 'NONE', ratePct: 0 },
+    };
+    return calculateGoalYield(draftGoal, selicAnnualPct, todayIso);
+  }, [
+    goalName,
+    goalCategory,
+    goalCurrentInput,
+    goalTargetInput,
+    goalDate,
+    goalYieldType,
+    goalYieldRateInput,
+    goalYieldAnchorDate,
+    selicAnnualPct,
+    todayIso,
+  ]);
+
   const openNewGoalModal = () => {
     setEditingGoalId(null);
     setGoalName('');
@@ -61,6 +123,9 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
     setGoalCurrentInput('0,00');
     setGoalTargetInput('');
     setGoalDate('2027-12-31');
+    setGoalYieldType('CDI');
+    setGoalYieldRateInput('100');
+    setGoalYieldAnchorDate(todayIso);
     setGoalError(null);
     setIsGoalModalOpen(true);
   };
@@ -72,6 +137,13 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
     setGoalCurrentInput((goal.currentCents / 100).toFixed(2).replace('.', ','));
     setGoalTargetInput((goal.targetCents / 100).toFixed(2).replace('.', ','));
     setGoalDate(goal.targetDate);
+    setGoalYieldType(goal.yieldConfig?.type || 'NONE');
+    setGoalYieldRateInput(
+      goal.yieldConfig && goal.yieldConfig.type !== 'NONE'
+        ? String(goal.yieldConfig.ratePct).replace('.', ',')
+        : '100'
+    );
+    setGoalYieldAnchorDate(goal.yieldConfig?.lastUpdatedDate || todayIso);
     setGoalError(null);
     setIsGoalModalOpen(true);
   };
@@ -80,6 +152,7 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
     e.preventDefault();
     const targetCents = parseCurrencyToCents(goalTargetInput);
     const currentCents = parseCurrencyToCents(goalCurrentInput);
+    const parsedRate = parseFloat(goalYieldRateInput.replace(',', '.')) || 0;
 
     if (!goalName.trim()) {
       setGoalError('Informe um nome para a meta.');
@@ -87,6 +160,10 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
     }
     if (targetCents <= 0) {
       setGoalError('O valor alvo deve ser maior que zero.');
+      return;
+    }
+    if (goalYieldType !== 'NONE' && parsedRate <= 0) {
+      setGoalError('Informe uma taxa de rendimento válida maior que zero.');
       return;
     }
 
@@ -98,6 +175,17 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
       targetCents,
       targetDate: goalDate,
       color: '#3F3F46',
+      yieldConfig:
+        goalYieldType !== 'NONE'
+          ? {
+              type: goalYieldType,
+              ratePct: parsedRate,
+              lastUpdatedDate: goalYieldAnchorDate || todayIso,
+            }
+          : {
+              type: 'NONE',
+              ratePct: 0,
+            },
     };
 
     if (editingGoalId) {
@@ -106,6 +194,20 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
       onAddGoal(payload);
     }
     setIsGoalModalOpen(false);
+  };
+
+  const handleCapitalizeAccruedYield = (goal: SavingsGoal, accruedCents: number) => {
+    if (accruedCents <= 0) return;
+    onUpdateGoal({
+      ...goal,
+      currentCents: goal.currentCents + accruedCents,
+      yieldConfig: goal.yieldConfig
+        ? {
+            ...goal.yieldConfig,
+            lastUpdatedDate: todayIso,
+          }
+        : undefined,
+    });
   };
 
   const handleSaveBudget = (budget: Budget) => {
@@ -136,18 +238,30 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
         </button>
       </div>
 
-      {/* Savings Goals (Metas Financeiras — Full CRUD) */}
+      {/* Savings Goals (Metas Financeiras — Full CRUD + Yield Config) */}
       <section className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 space-y-5">
-        <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
-          <h2 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
-            Metas de Poupança & Objetivos
-          </h2>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
+          <div>
+            <h2 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
+              Metas de Poupança & Reservas
+            </h2>
+            {state.goals.length > 0 && (
+              <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] font-mono tabular-nums mt-0.5">
+                Total reservado: {formatCurrency(totalGoalsCurrentCents)}
+                {totalGoalsMonthlyYieldCents > 0 && (
+                  <span className="text-[#166534] dark:text-[#4ADE80] ml-2">
+                    · Est. +{formatCurrency(totalGoalsMonthlyYieldCents)} / mês
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
           <span className="text-xs font-mono text-[#6E6E73] dark:text-[#8E8E93]">
-            {state.goals.length} {state.goals.length === 1 ? 'meta' : 'metas'}
+            Selic base {selicAnnualPct.toFixed(2).replace('.', ',')}% a.a.
           </span>
         </div>
 
-        {state.goals.length === 0 ? (
+        {goalsWithYield.length === 0 ? (
           <div className="py-8 text-center space-y-3">
             <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
               Nenhuma meta financeira definida.
@@ -162,7 +276,7 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {state.goals.map((goal) => {
+            {goalsWithYield.map(({ goal, projection }) => {
               const pct =
                 goal.targetCents > 0
                   ? Math.min(100, Math.round((goal.currentCents / goal.targetCents) * 100))
@@ -249,6 +363,52 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                       />
                     </div>
                   </div>
+
+                  {/* Yield Footer */}
+                  <div className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] space-y-2 text-xs">
+                    {projection.hasYield ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#111111] dark:text-[#F5F5F5]">
+                            <TrendingUp className="w-3.5 h-3.5 text-[#166534] dark:text-[#4ADE80] shrink-0" />
+                            <span>{projection.summaryLabel}</span>
+                          </span>
+                          <span className="font-mono font-semibold tabular-nums text-[#166534] dark:text-[#4ADE80] shrink-0">
+                            +{formatCurrency(projection.estimatedMonthlyCents)}/mês
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#6E6E73] dark:text-[#8E8E93] font-mono tabular-nums">
+                          <span>Est. anual: +{formatCurrency(projection.estimatedAnnualCents)}</span>
+                          {projection.accruedSinceUpdateCents > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCapitalizeAccruedYield(
+                                  goal,
+                                  projection.accruedSinceUpdateCents
+                                )
+                              }
+                              title={`Rendimento acumulado em ${projection.daysElapsed} dias desde ${goal.yieldConfig?.lastUpdatedDate}`}
+                              className="px-2 py-0.5 rounded bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#166534] dark:text-[#4ADE80] font-semibold hover:opacity-85 transition-opacity cursor-pointer"
+                            >
+                              + Incorporar {formatCurrency(projection.accruedSinceUpdateCents)}
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                        <span>Sem rendimento (valor nominal)</span>
+                        <button
+                          type="button"
+                          onClick={() => openEditGoalModal(goal)}
+                          className="font-medium text-[#111111] dark:text-[#F5F5F5] hover:underline cursor-pointer"
+                        >
+                          Configurar CDI
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -286,7 +446,9 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                         type="button"
                         onClick={() => {
                           setEditingBudgetId(budget.id);
-                          setBudgetLimitInput((budget.monthlyLimitCents / 100).toFixed(2).replace('.', ','));
+                          setBudgetLimitInput(
+                            (budget.monthlyLimitCents / 100).toFixed(2).replace('.', ',')
+                          );
                         }}
                         aria-label={`Editar teto de ${budget.category}`}
                         className="p-1 text-[#98989D] hover:text-[#111111] dark:hover:text-white cursor-pointer"
@@ -323,11 +485,18 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                     </div>
                   ) : (
                     <div className="text-right font-mono tabular-nums text-xs shrink-0">
-                      <span className={isOver ? 'text-[#991B1B] dark:text-[#F87171] font-semibold' : 'text-[#111111] dark:text-[#F5F5F5] font-semibold'}>
+                      <span
+                        className={
+                          isOver
+                            ? 'text-[#991B1B] dark:text-[#F87171] font-semibold'
+                            : 'text-[#111111] dark:text-[#F5F5F5] font-semibold'
+                        }
+                      >
                         {formatCurrency(spentCents)}
                       </span>
                       <span className="text-[#6E6E73] dark:text-[#8E8E93]">
-                        {' '}/ {formatCurrency(budget.monthlyLimitCents)} ({pct}%)
+                        {' '}
+                        / {formatCurrency(budget.monthlyLimitCents)} ({pct}%)
                       </span>
                     </div>
                   )}
@@ -362,8 +531,8 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
 
       {/* Add / Edit Goal Modal */}
       {isGoalModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+          <div className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
               <h2 className="font-editorial text-lg font-semibold text-[#111111] dark:text-[#F5F5F5]">
                 {editingGoalId ? 'Editar Meta' : 'Nova Meta'}
@@ -384,7 +553,10 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
               )}
 
               <div>
-                <label htmlFor="goal-name" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                <label
+                  htmlFor="goal-name"
+                  className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                >
                   Nome da Meta
                 </label>
                 <input
@@ -400,7 +572,10 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="goal-category" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="goal-category"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Categoria
                   </label>
                   <input
@@ -414,7 +589,10 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="goal-date" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="goal-date"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Data Alvo
                   </label>
                   <input
@@ -429,7 +607,10 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="goal-current" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="goal-current"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Acumulado Atual (R$)
                   </label>
                   <input
@@ -443,7 +624,10 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="goal-target" className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  <label
+                    htmlFor="goal-target"
+                    className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                  >
                     Valor Alvo (R$)
                   </label>
                   <input
@@ -456,6 +640,98 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                     className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
                   />
                 </div>
+              </div>
+
+              {/* Configurable Yield Section */}
+              <div className="p-3.5 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                    Rendimento do Valor Separado
+                  </span>
+                  <span className="text-[10px] font-mono text-[#6E6E73] dark:text-[#8E8E93]">
+                    CDI ≈ {Math.max(0, selicAnnualPct - 0.1).toFixed(2).replace('.', ',')}% a.a.
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="goal-yield-type"
+                      className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                    >
+                      Este dinheiro rende?
+                    </label>
+                    <select
+                      id="goal-yield-type"
+                      value={goalYieldType}
+                      onChange={(e) => {
+                        const next = e.target.value as GoalYieldType;
+                        setGoalYieldType(next);
+                        if (next === 'CDI' || next === 'SELIC') {
+                          setGoalYieldRateInput('100');
+                        } else if (next === 'FIXED_ANNUAL') {
+                          setGoalYieldRateInput('10,0');
+                        }
+                      }}
+                      className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-2.5 py-1.5 text-xs text-[#111111] dark:text-[#F5F5F5]"
+                    >
+                      <option value="NONE">Não rende (0%)</option>
+                      <option value="CDI">Sim — % do CDI</option>
+                      <option value="SELIC">Sim — % da Selic</option>
+                      <option value="FIXED_ANNUAL">Sim — Taxa fixa (% a.a.)</option>
+                    </select>
+                  </div>
+
+                  {goalYieldType !== 'NONE' && (
+                    <div>
+                      <label
+                        htmlFor="goal-yield-rate"
+                        className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                      >
+                        {goalYieldType === 'FIXED_ANNUAL'
+                          ? 'Taxa Anual (% a.a.)'
+                          : `Percentual (% do ${goalYieldType === 'CDI' ? 'CDI' : 'Selic'})`}
+                      </label>
+                      <input
+                        id="goal-yield-rate"
+                        type="text"
+                        value={goalYieldRateInput}
+                        onChange={(e) => setGoalYieldRateInput(e.target.value)}
+                        placeholder={goalYieldType === 'FIXED_ANNUAL' ? '12,0' : '100'}
+                        className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {goalYieldType !== 'NONE' && (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="goal-yield-anchor"
+                        className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+                      >
+                        Data base do saldo (para acompanhar rendimento acumulado)
+                      </label>
+                      <input
+                        id="goal-yield-anchor"
+                        type="date"
+                        value={goalYieldAnchorDate}
+                        onChange={(e) => setGoalYieldAnchorDate(e.target.value)}
+                        className="w-full bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                      />
+                    </div>
+
+                    {modalPreviewProjection.hasYield && (
+                      <div className="flex items-center justify-between text-[11px] font-mono tabular-nums pt-1 text-[#166534] dark:text-[#4ADE80]">
+                        <span>{modalPreviewProjection.summaryLabel}</span>
+                        <span>
+                          +{formatCurrency(modalPreviewProjection.estimatedMonthlyCents)}/mês
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
 
               <div className="flex gap-2 pt-2">

@@ -11,6 +11,7 @@ import {
   CreditCard,
   AssetClass,
   AccountOwnership,
+  SavingsGoal,
 } from '../types';
 
 /**
@@ -682,4 +683,90 @@ export function generateInstallmentSchedule(
   }
 
   return result;
+}
+
+export interface GoalYieldProjection {
+  hasYield: boolean;
+  effectiveAnnualRatePct: number;
+  estimatedMonthlyCents: number;
+  estimatedAnnualCents: number;
+  accruedSinceUpdateCents: number;
+  projectedBalanceCents: number;
+  daysElapsed: number;
+  summaryLabel: string;
+}
+
+/**
+ * Pure deterministic calculation of expected & accrued yield for a SavingsGoal.
+ * Uses Brazilian convention CDI ≈ max(0, Selic - 0.10 p.p.) and integer cents output.
+ */
+export function calculateGoalYield(
+  goal: SavingsGoal,
+  selicAnnualPct: number = 14.25,
+  referenceDateIso: string = new Date().toISOString().slice(0, 10)
+): GoalYieldProjection {
+  const cfg = goal.yieldConfig;
+  if (!cfg || cfg.type === 'NONE' || cfg.ratePct <= 0) {
+    return {
+      hasYield: false,
+      effectiveAnnualRatePct: 0,
+      estimatedMonthlyCents: 0,
+      estimatedAnnualCents: 0,
+      accruedSinceUpdateCents: 0,
+      projectedBalanceCents: goal.currentCents,
+      daysElapsed: 0,
+      summaryLabel: 'Sem rendimento',
+    };
+  }
+
+  const cdiAnnualPct = Math.max(0, Number((selicAnnualPct - 0.1).toFixed(2)));
+  let effectiveAnnualRatePct = 0;
+  let ratePrefix = '';
+
+  if (cfg.type === 'CDI') {
+    effectiveAnnualRatePct = Number(((cdiAnnualPct * cfg.ratePct) / 100).toFixed(2));
+    ratePrefix = `${cfg.ratePct.toLocaleString('pt-BR')}% do CDI`;
+  } else if (cfg.type === 'SELIC') {
+    effectiveAnnualRatePct = Number(((selicAnnualPct * cfg.ratePct) / 100).toFixed(2));
+    ratePrefix = `${cfg.ratePct.toLocaleString('pt-BR')}% da Selic`;
+  } else {
+    effectiveAnnualRatePct = Number(cfg.ratePct.toFixed(2));
+    ratePrefix = `Taxa fixa`;
+  }
+
+  const annualDecimal = effectiveAnnualRatePct / 100;
+  const monthlyDecimal = Math.pow(1 + annualDecimal, 1 / 12) - 1;
+  const estimatedMonthlyCents = Math.round(goal.currentCents * monthlyDecimal);
+  const estimatedAnnualCents = Math.round(goal.currentCents * annualDecimal);
+
+  let daysElapsed = 0;
+  let accruedSinceUpdateCents = 0;
+  if (cfg.lastUpdatedDate && /^\d{4}-\d{2}-\d{2}$/.test(cfg.lastUpdatedDate)) {
+    const startMs = Date.parse(`${cfg.lastUpdatedDate}T00:00:00Z`);
+    const refMs = Date.parse(`${referenceDateIso.slice(0, 10)}T00:00:00Z`);
+    if (!isNaN(startMs) && !isNaN(refMs) && refMs > startMs) {
+      daysElapsed = Math.floor((refMs - startMs) / (1000 * 60 * 60 * 24));
+      if (daysElapsed > 0 && goal.currentCents > 0) {
+        const periodFactor = Math.pow(1 + annualDecimal, daysElapsed / 365) - 1;
+        accruedSinceUpdateCents = Math.round(goal.currentCents * periodFactor);
+      }
+    }
+  }
+
+  const annualStr = effectiveAnnualRatePct.toFixed(2).replace('.', ',');
+  const summaryLabel =
+    cfg.type === 'FIXED_ANNUAL'
+      ? `${annualStr}% a.a.`
+      : `${ratePrefix} (~${annualStr}% a.a.)`;
+
+  return {
+    hasYield: true,
+    effectiveAnnualRatePct,
+    estimatedMonthlyCents,
+    estimatedAnnualCents,
+    accruedSinceUpdateCents,
+    projectedBalanceCents: goal.currentCents + accruedSinceUpdateCents,
+    daysElapsed,
+    summaryLabel,
+  };
 }

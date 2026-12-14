@@ -1,6 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { SplitCashFlowData, SubgraphFlowData } from '../../domain/flowGraph';
+import {
+  AccountFlowNode,
+  SplitCashFlowData,
+  SubgraphFlowData,
+} from '../../domain/flowGraph';
 import { formatCurrency } from '../../domain/financial';
 
 interface SplitCashFlowGraphProps {
@@ -18,12 +22,22 @@ interface HoveredInfo {
 interface RectBox {
   id: string;
   label: string;
+  subtitle?: string;
   amountCents: number;
   percentage: number;
+  isCreditCard?: boolean;
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+interface AccountRectBox extends RectBox {
+  accountId: string;
+  institution: string;
+  ownership: 'PJ' | 'PF';
+  inflowCents: number;
+  outflowCents: number;
 }
 
 interface RibbonPath {
@@ -35,18 +49,19 @@ interface RibbonPath {
   amountCents: number;
 }
 
-const SVG_W = 1120;
-const COL1_X = 28; // Income Sources
-const COL1_W = 204;
-const COL2_X = 336; // Conta PJ / Conta PF
-const COL2_W = 156;
-const COL3_X = 594; // Modalidades (strictly isolated)
-const COL3_W = 180;
-const COL4_X = 876; // Expenses
+const SVG_W = 1140;
+const COL1_X = 26; // Income Sources
+const COL1_W = 196;
+const COL2_X = 316; // Explicit Bank Accounts (PJ / PF)
+const COL2_W = 178;
+const COL3_X = 592; // Isolated Modalities & Specific Credit Cards
+const COL3_W = 204;
+const COL4_X = 898; // Expenses
 const COL4_W = 216;
 
 const NODE_GAP = 12;
-const MIN_NODE_H = 34;
+const MIN_NODE_H = 38;
+const MIN_ACCOUNT_H = 54;
 
 function buildRibbon(
   x1: number,
@@ -67,27 +82,35 @@ function buildRibbon(
 }
 
 function layoutColumnNodes(
-  nodes: { id: string; label: string; amountCents: number; percentage: number }[],
+  nodes: {
+    id: string;
+    label: string;
+    subtitle?: string;
+    amountCents: number;
+    percentage: number;
+    isCreditCard?: boolean;
+  }[],
   x: number,
   w: number,
   topY: number,
-  availableH: number
+  availableH: number,
+  minNodeH: number = MIN_NODE_H
 ): RectBox[] {
   if (nodes.length === 0) return [];
   const totalAmount = nodes.reduce((acc, n) => acc + Math.max(n.amountCents, 1), 0);
   const totalGaps = Math.max(0, nodes.length - 1) * NODE_GAP;
-  const usableH = Math.max(nodes.length * MIN_NODE_H, availableH - totalGaps);
+  const usableH = Math.max(nodes.length * minNodeH, availableH - totalGaps);
 
-  // Proportional heights with minimum floor
   const rawHeights = nodes.map((n) =>
-    Math.max(MIN_NODE_H, (Math.max(n.amountCents, 1) / totalAmount) * usableH)
+    Math.max(minNodeH, (Math.max(n.amountCents, 1) / totalAmount) * usableH)
   );
   const sumRaw = rawHeights.reduce((a, b) => a + b, 0);
-  const scale = sumRaw > availableH - totalGaps && availableH - totalGaps > nodes.length * 26
-    ? (availableH - totalGaps) / sumRaw
-    : 1;
+  const scale =
+    sumRaw > availableH - totalGaps && availableH - totalGaps > nodes.length * 30
+      ? (availableH - totalGaps) / sumRaw
+      : 1;
 
-  const finalHeights = rawHeights.map((h) => Math.max(28, h * scale));
+  const finalHeights = rawHeights.map((h) => Math.max(30, h * scale));
   const totalBlockH = finalHeights.reduce((a, b) => a + b, 0) + totalGaps;
   let cursorY = topY + Math.max(0, (availableH - totalBlockH) / 2);
 
@@ -96,8 +119,58 @@ function layoutColumnNodes(
     const box: RectBox = {
       id: node.id,
       label: node.label,
+      subtitle: node.subtitle,
       amountCents: node.amountCents,
       percentage: node.percentage,
+      isCreditCard: node.isCreditCard,
+      x,
+      y: cursorY,
+      w,
+      h,
+    };
+    cursorY += h + NODE_GAP;
+    return box;
+  });
+}
+
+function layoutAccountNodes(
+  accounts: AccountFlowNode[],
+  x: number,
+  w: number,
+  topY: number,
+  availableH: number,
+  maxGlobalVolume: number
+): AccountRectBox[] {
+  if (accounts.length === 0) return [];
+  const totalGaps = Math.max(0, accounts.length - 1) * NODE_GAP;
+  const maxUsableH = Math.max(accounts.length * MIN_ACCOUNT_H, availableH - totalGaps);
+
+  // Size each account proportionally to its volume relative to the max across both swimlanes
+  const rawHeights = accounts.map((acc) => {
+    const ratio = maxGlobalVolume > 0 ? acc.volumeCents / maxGlobalVolume : 0.4;
+    return Math.max(MIN_ACCOUNT_H, Math.min(112, Math.round(ratio * 106)));
+  });
+
+  const sumRaw = rawHeights.reduce((a, b) => a + b, 0);
+  const scale = sumRaw > maxUsableH ? maxUsableH / sumRaw : 1;
+  const finalHeights = rawHeights.map((h) => Math.max(46, Math.round(h * scale)));
+  const totalBlockH = finalHeights.reduce((a, b) => a + b, 0) + totalGaps;
+
+  let cursorY = topY + Math.max(0, (availableH - totalBlockH) / 2);
+
+  return accounts.map((acc, idx) => {
+    const h = finalHeights[idx];
+    const box: AccountRectBox = {
+      id: acc.id,
+      accountId: acc.accountId,
+      label: acc.label,
+      subtitle: `${acc.institution} · ${acc.ownership}`,
+      institution: acc.institution,
+      ownership: acc.ownership,
+      inflowCents: acc.inflowCents,
+      outflowCents: acc.outflowCents,
+      amountCents: acc.volumeCents,
+      percentage: 100,
       x,
       y: cursorY,
       w,
@@ -112,115 +185,151 @@ function computeSwimlaneLayout(
   sub: SubgraphFlowData,
   laneTopY: number,
   laneContentH: number,
-  accountHeight: number
+  maxGlobalAccountVolume: number
 ) {
   const incomeBoxes = layoutColumnNodes(sub.incomes, COL1_X, COL1_W, laneTopY, laneContentH);
+  const accountBoxes = layoutAccountNodes(
+    sub.accounts,
+    COL2_X,
+    COL2_W,
+    laneTopY,
+    laneContentH,
+    maxGlobalAccountVolume
+  );
   const modalityBoxes = layoutColumnNodes(sub.modalities, COL3_X, COL3_W, laneTopY, laneContentH);
   const expenseBoxes = layoutColumnNodes(sub.expenses, COL4_X, COL4_W, laneTopY, laneContentH);
 
-  const accountBox: RectBox = {
-    id: `${sub.ownership.toLowerCase()}_account`,
-    label: sub.accountLabel,
-    amountCents: sub.accountVolumeCents,
-    percentage: 100,
-    x: COL2_X,
-    y: laneTopY + (laneContentH - accountHeight) / 2,
-    w: COL2_W,
-    h: accountHeight,
-  };
-
   const ribbons: RibbonPath[] = [];
 
-  // 1. Income -> Account ribbons (stacked cleanly along left side of Account box)
-  const totalInc = sub.incomes.reduce((acc, n) => acc + n.amountCents, 0);
-  if (totalInc > 0 && incomeBoxes.length > 0) {
-    const portPad = 4;
-    const usablePortH = Math.max(12, accountBox.h - portPad * 2);
-    let accLeftCursor = accountBox.y + portPad;
+  const incBoxMap = new Map(incomeBoxes.map((b) => [b.id, b]));
+  const accBoxMap = new Map(accountBoxes.map((b) => [b.id, b]));
+  const modBoxMap = new Map(modalityBoxes.map((b) => [b.id, b]));
+  const expBoxMap = new Map(expenseBoxes.map((b) => [b.id, b]));
 
-    incomeBoxes.forEach((inc) => {
-      const targetSlice = Math.max(3, (inc.amountCents / totalInc) * usablePortH);
-      const srcSlice = Math.min(inc.h - 4, Math.max(4, targetSlice));
-      const srcMid = inc.y + inc.h / 2;
-
-      ribbons.push({
-        key: `inc_${inc.id}`,
-        d: buildRibbon(
-          inc.x + inc.w,
-          srcMid - srcSlice / 2,
-          srcMid + srcSlice / 2,
-          accountBox.x,
-          accLeftCursor,
-          accLeftCursor + targetSlice
-        ),
-        fill: 'url(#sankey-green-flow)',
-        hoverTitle: `${inc.label} → ${sub.accountLabel}`,
-        hoverSubtitle: `Entrada ${sub.ownership}`,
-        amountCents: inc.amountCents,
-      });
-
-      accLeftCursor += targetSlice;
-    });
-  }
-
-  // 2. Account -> Modalities ribbons (stacked along right side of Account box)
-  const totalMod = sub.modalities.reduce((acc, n) => acc + n.amountCents, 0);
-  if (totalMod > 0 && modalityBoxes.length > 0) {
-    const portPad = 4;
-    const usablePortH = Math.max(12, accountBox.h - portPad * 2);
-    let accRightCursor = accountBox.y + portPad;
-
-    modalityBoxes.forEach((mod) => {
-      const srcSlice = Math.max(3, (mod.amountCents / totalMod) * usablePortH);
-      const tgtSlice = Math.min(mod.h - 4, Math.max(4, srcSlice));
-      const tgtMid = mod.y + mod.h / 2;
-
-      ribbons.push({
-        key: `mod_${mod.id}`,
-        d: buildRibbon(
-          accountBox.x + accountBox.w,
-          accRightCursor,
-          accRightCursor + srcSlice,
-          mod.x,
-          tgtMid - tgtSlice / 2,
-          tgtMid + tgtSlice / 2
-        ),
-        fill: 'url(#sankey-neutral-flow)',
-        hoverTitle: `${sub.accountLabel} → ${mod.label}`,
-        hoverSubtitle: `Modalidade isolada ${sub.ownership}`,
-        amountCents: mod.amountCents,
-      });
-
-      accRightCursor += srcSlice;
-    });
-  }
-
-  // 3. Modalities -> Expenses ribbons (stacked cleanly on both modality right & expense left)
-  const modCursorMap = new Map<string, number>();
-  const expCursorMap = new Map<string, number>();
-  const modBoxMap = new Map<string, RectBox>();
-  const expBoxMap = new Map<string, RectBox>();
-
-  modalityBoxes.forEach((b) => {
-    modBoxMap.set(b.id, b);
-    modCursorMap.set(b.id, b.y + 3);
-  });
-  expenseBoxes.forEach((b) => {
-    expBoxMap.set(b.id, b);
-    expCursorMap.set(b.id, b.y + 3);
+  // 1. Income -> Specific Account ribbons
+  const incCursorMap = new Map<string, number>();
+  const accLeftCursorMap = new Map<string, number>();
+  const accLeftTotalMap = new Map<string, number>();
+  incomeBoxes.forEach((b) => incCursorMap.set(b.id, b.y + 3));
+  accountBoxes.forEach((b) => accLeftCursorMap.set(b.id, b.y + 4));
+  sub.incomeAccountLinks.forEach((l) => {
+    accLeftTotalMap.set(
+      l.accountNodeId,
+      (accLeftTotalMap.get(l.accountNodeId) ?? 0) + l.amountCents
+    );
   });
 
-  // Sort links by modality y, then expense y to minimize crossings
-  const sortedLinks = [...sub.modalityExpenseLinks].sort((a, b) => {
+  const sortedIncAccLinks = [...sub.incomeAccountLinks].sort((a, b) => {
+    const iA = incBoxMap.get(a.incomeId)?.y ?? 0;
+    const iB = incBoxMap.get(b.incomeId)?.y ?? 0;
+    if (iA !== iB) return iA - iB;
+    return (accBoxMap.get(a.accountNodeId)?.y ?? 0) - (accBoxMap.get(b.accountNodeId)?.y ?? 0);
+  });
+
+  sortedIncAccLinks.forEach((link) => {
+    const iBox = incBoxMap.get(link.incomeId);
+    const aBox = accBoxMap.get(link.accountNodeId);
+    if (!iBox || !aBox || link.amountCents <= 0) return;
+
+    const iUsable = Math.max(6, iBox.h - 6);
+    const aUsable = Math.max(8, aBox.h - 8);
+    const aInTotal = Math.max(1, accLeftTotalMap.get(aBox.id) ?? link.amountCents);
+
+    const iSlice = Math.max(3, (link.amountCents / Math.max(1, iBox.amountCents)) * iUsable);
+    const aSlice = Math.max(3, (link.amountCents / aInTotal) * aUsable);
+
+    const iTop = incCursorMap.get(iBox.id) ?? iBox.y + 3;
+    const aTop = accLeftCursorMap.get(aBox.id) ?? aBox.y + 4;
+
+    ribbons.push({
+      key: `inc_${link.incomeId}_${link.accountNodeId}`,
+      d: buildRibbon(
+        iBox.x + iBox.w,
+        iTop,
+        Math.min(iBox.y + iBox.h - 2, iTop + iSlice),
+        aBox.x,
+        aTop,
+        Math.min(aBox.y + aBox.h - 3, aTop + aSlice)
+      ),
+      fill: 'url(#sankey-green-flow)',
+      hoverTitle: `${link.incomeLabel} → ${link.accountLabel}`,
+      hoverSubtitle: `Entrada ${sub.ownership}`,
+      amountCents: link.amountCents,
+    });
+
+    incCursorMap.set(iBox.id, iTop + iSlice);
+    accLeftCursorMap.set(aBox.id, aTop + aSlice);
+  });
+
+  // 2. Specific Account -> Modality / Specific Credit Card ribbons
+  const accRightCursorMap = new Map<string, number>();
+  const accRightTotalMap = new Map<string, number>();
+  const modLeftCursorMap = new Map<string, number>();
+  accountBoxes.forEach((b) => accRightCursorMap.set(b.id, b.y + 4));
+  modalityBoxes.forEach((b) => modLeftCursorMap.set(b.id, b.y + 3));
+  sub.accountModalityLinks.forEach((l) => {
+    accRightTotalMap.set(
+      l.accountNodeId,
+      (accRightTotalMap.get(l.accountNodeId) ?? 0) + l.amountCents
+    );
+  });
+
+  const sortedAccModLinks = [...sub.accountModalityLinks].sort((a, b) => {
+    const aA = accBoxMap.get(a.accountNodeId)?.y ?? 0;
+    const aB = accBoxMap.get(b.accountNodeId)?.y ?? 0;
+    if (aA !== aB) return aA - aB;
+    return (modBoxMap.get(a.modalityId)?.y ?? 0) - (modBoxMap.get(b.modalityId)?.y ?? 0);
+  });
+
+  sortedAccModLinks.forEach((link) => {
+    const aBox = accBoxMap.get(link.accountNodeId);
+    const mBox = modBoxMap.get(link.modalityId);
+    if (!aBox || !mBox || link.amountCents <= 0) return;
+
+    const aUsable = Math.max(8, aBox.h - 8);
+    const mUsable = Math.max(6, mBox.h - 6);
+    const aOutTotal = Math.max(1, accRightTotalMap.get(aBox.id) ?? link.amountCents);
+
+    const aSlice = Math.max(3, (link.amountCents / aOutTotal) * aUsable);
+    const mSlice = Math.max(3, (link.amountCents / Math.max(1, mBox.amountCents)) * mUsable);
+
+    const aTop = accRightCursorMap.get(aBox.id) ?? aBox.y + 4;
+    const mTop = modLeftCursorMap.get(mBox.id) ?? mBox.y + 3;
+
+    ribbons.push({
+      key: `mod_${link.accountNodeId}_${link.modalityId}`,
+      d: buildRibbon(
+        aBox.x + aBox.w,
+        aTop,
+        Math.min(aBox.y + aBox.h - 3, aTop + aSlice),
+        mBox.x,
+        mTop,
+        Math.min(mBox.y + mBox.h - 2, mTop + mSlice)
+      ),
+      fill: 'url(#sankey-neutral-flow)',
+      hoverTitle: `${link.accountLabel} → ${link.modalityLabel}`,
+      hoverSubtitle: `Meio de pagamento ${sub.ownership}`,
+      amountCents: link.amountCents,
+    });
+
+    accRightCursorMap.set(aBox.id, aTop + aSlice);
+    modLeftCursorMap.set(mBox.id, mTop + mSlice);
+  });
+
+  // 3. Modality / Specific Credit Card -> Expenses ribbons
+  const modRightCursorMap = new Map<string, number>();
+  const expLeftCursorMap = new Map<string, number>();
+  modalityBoxes.forEach((b) => modRightCursorMap.set(b.id, b.y + 3));
+  expenseBoxes.forEach((b) => expLeftCursorMap.set(b.id, b.y + 3));
+
+  const sortedModExpLinks = [...sub.modalityExpenseLinks].sort((a, b) => {
     const mA = modBoxMap.get(a.modalityId)?.y ?? 0;
     const mB = modBoxMap.get(b.modalityId)?.y ?? 0;
     if (mA !== mB) return mA - mB;
-    const eA = expBoxMap.get(a.expenseId)?.y ?? 0;
-    const eB = expBoxMap.get(b.expenseId)?.y ?? 0;
-    return eA - eB;
+    return (expBoxMap.get(a.expenseId)?.y ?? 0) - (expBoxMap.get(b.expenseId)?.y ?? 0);
   });
 
-  sortedLinks.forEach((link) => {
+  sortedModExpLinks.forEach((link) => {
     const mBox = modBoxMap.get(link.modalityId);
     const eBox = expBoxMap.get(link.expenseId);
     if (!mBox || !eBox || link.amountCents <= 0) return;
@@ -231,8 +340,8 @@ function computeSwimlaneLayout(
     const mSlice = Math.max(2.5, (link.amountCents / Math.max(1, mBox.amountCents)) * mUsable);
     const eSlice = Math.max(2.5, (link.amountCents / Math.max(1, eBox.amountCents)) * eUsable);
 
-    const mTop = modCursorMap.get(mBox.id) ?? mBox.y;
-    const eTop = expCursorMap.get(eBox.id) ?? eBox.y;
+    const mTop = modRightCursorMap.get(mBox.id) ?? mBox.y + 3;
+    const eTop = expLeftCursorMap.get(eBox.id) ?? eBox.y + 3;
 
     ribbons.push({
       key: `exp_${link.modalityId}_${link.expenseId}`,
@@ -250,13 +359,13 @@ function computeSwimlaneLayout(
       amountCents: link.amountCents,
     });
 
-    modCursorMap.set(mBox.id, mTop + mSlice);
-    expCursorMap.set(eBox.id, eTop + eSlice);
+    modRightCursorMap.set(mBox.id, mTop + mSlice);
+    expLeftCursorMap.set(eBox.id, eTop + eSlice);
   });
 
   return {
     incomeBoxes,
-    accountBox,
+    accountBoxes,
     modalityBoxes,
     expenseBoxes,
     ribbons,
@@ -277,30 +386,27 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
   const layout = useMemo(() => {
     const pjMaxRows = Math.max(
       data.pj.incomes.length,
+      data.pj.accounts.length,
       data.pj.modalities.length,
       data.pj.expenses.length,
       2
     );
     const pfMaxRows = Math.max(
       data.pf.incomes.length,
+      data.pf.accounts.length,
       data.pf.modalities.length,
       data.pf.expenses.length,
       2
     );
 
-    const pjContentH = Math.max(168, pjMaxRows * 50);
-    const pfContentH = Math.max(198, pfMaxRows * 50);
+    const pjContentH = Math.max(176, pjMaxRows * 58);
+    const pfContentH = Math.max(206, pfMaxRows * 58);
 
-    // Proportional sizing of Conta PJ vs Conta PF based strictly on cash volume
-    const maxAccVol = Math.max(data.pj.accountVolumeCents, data.pf.accountVolumeCents, 1);
-    const pjAccountH = Math.max(
-      56,
-      Math.min(pjContentH - 16, Math.round((data.pj.accountVolumeCents / maxAccVol) * 116))
-    );
-    const pfAccountH = Math.max(
-      56,
-      Math.min(pfContentH - 16, Math.round((data.pf.accountVolumeCents / maxAccVol) * 116))
-    );
+    const allAccountVolumes = [
+      ...data.pj.accounts.map((a) => a.volumeCents),
+      ...data.pf.accounts.map((a) => a.volumeCents),
+    ];
+    const maxGlobalAccountVolume = Math.max(...allAccountVolumes, 1);
 
     const headerOffset = 34;
     const pjLaneY = headerOffset;
@@ -310,13 +416,36 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
     const pfLaneY = pjLaneY + pjBoxH + interLaneGap;
     const pfBoxH = pfContentH + 44;
 
-    const pjLayout = computeSwimlaneLayout(data.pj, pjLaneY + 30, pjContentH, pjAccountH);
-    const pfLayout = computeSwimlaneLayout(data.pf, pfLaneY + 30, pfContentH, pfAccountH);
+    const pjLayout = computeSwimlaneLayout(
+      data.pj,
+      pjLaneY + 30,
+      pjContentH,
+      maxGlobalAccountVolume
+    );
+    const pfLayout = computeSwimlaneLayout(
+      data.pf,
+      pfLaneY + 30,
+      pfContentH,
+      maxGlobalAccountVolume
+    );
 
-    // Constant-size Investments button strictly below Conta PF
-    const invW = 196;
+    const accountBoxById = new Map<string, AccountRectBox>();
+    pjLayout.accountBoxes.forEach((b) => accountBoxById.set(b.id, b));
+    pfLayout.accountBoxes.forEach((b) => accountBoxById.set(b.id, b));
+
+    // Anchor Investments vertically beneath the primary PF investing account (or center of Column 2)
+    const primaryPfBox =
+      accountBoxById.get(data.investments.primaryPfAccountNodeId) ||
+      pfLayout.accountBoxes[pfLayout.accountBoxes.length - 1];
+    const col2CenterX = COL2_X + COL2_W / 2;
+    const invAnchorX = primaryPfBox ? primaryPfBox.x + primaryPfBox.w / 2 : col2CenterX;
+    const invAnchorTopY = primaryPfBox
+      ? primaryPfBox.y + primaryPfBox.h
+      : pfLaneY + pfBoxH - 20;
+
+    const invW = 204;
     const invH = 52;
-    const invX = pfLayout.accountBox.x + pfLayout.accountBox.w / 2 - invW / 2;
+    const invX = invAnchorX - invW / 2;
     const invY = pfLaneY + pfBoxH + 52;
 
     const totalSvgH = invY + invH + 28;
@@ -328,21 +457,311 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
       pfBoxH,
       pjLayout,
       pfLayout,
+      accountBoxById,
+      invAnchorX,
+      invAnchorTopY,
       invBox: { x: invX, y: invY, w: invW, h: invH },
       totalSvgH,
     };
   }, [data]);
 
-  const hasPjToPf = data.transfers.pjToPfCents > 0;
-  const hasPfToPj = data.transfers.pfToPjCents > 0;
-  const hasAnyTransfer = hasPjToPf || hasPfToPj;
-
-  const pjCenterX = layout.pjLayout.accountBox.x + layout.pjLayout.accountBox.w / 2;
-  const pjBottomY = layout.pjLayout.accountBox.y + layout.pjLayout.accountBox.h;
-  const pfTopY = layout.pfLayout.accountBox.y;
-  const pfBottomY = layout.pfLayout.accountBox.y + layout.pfLayout.accountBox.h;
-
   const isDimmed = (key: string) => hovered !== null && hovered.highlightKey !== key;
+
+  const pjLastAccountBox =
+    layout.pjLayout.accountBoxes[layout.pjLayout.accountBoxes.length - 1];
+  const pfFirstAccountBox = layout.pfLayout.accountBoxes[0];
+
+  const renderSwimlane = (
+    sub: SubgraphFlowData,
+    laneY: number,
+    boxH: number,
+    laneLayout: ReturnType<typeof computeSwimlaneLayout>,
+    title: string
+  ) => (
+    <g>
+      <rect
+        x={12}
+        y={laneY}
+        width={SVG_W - 24}
+        height={boxH}
+        rx={10}
+        fill="none"
+        stroke="currentColor"
+        className="text-[#D4D4CE] dark:text-[#2E2E33]"
+        strokeWidth="1"
+        strokeDasharray="5 5"
+      />
+      <text
+        x={28}
+        y={laneY + 20}
+        fontSize="11"
+        fontWeight="600"
+        letterSpacing="0.04em"
+        className="fill-[#6E6E73] dark:fill-[#8E8E93]"
+      >
+        {title}
+      </text>
+
+      {/* Ribbons */}
+      {laneLayout.ribbons.map((r) => (
+        <path
+          key={r.key}
+          d={r.d}
+          fill={r.fill}
+          opacity={isDimmed(r.key) ? 0.16 : 0.85}
+          className="transition-opacity duration-150 cursor-pointer"
+          onMouseEnter={() =>
+            setHovered({
+              title: r.hoverTitle,
+              subtitle: r.hoverSubtitle,
+              amountCents: r.amountCents,
+              highlightKey: r.key,
+            })
+          }
+          onMouseLeave={() => setHovered(null)}
+        />
+      ))}
+
+      {/* Column 1: Income Nodes (Green Gradient) */}
+      {laneLayout.incomeBoxes.map((node) => (
+        <g
+          key={node.id}
+          className="cursor-pointer"
+          onMouseEnter={() =>
+            setHovered({
+              title: node.label,
+              subtitle: `Renda ${sub.ownership} (${node.percentage}%)`,
+              amountCents: node.amountCents,
+              highlightKey: `inc_${node.id}`,
+            })
+          }
+          onMouseLeave={() => setHovered(null)}
+        >
+          <rect
+            x={node.x}
+            y={node.y}
+            width={node.w}
+            height={node.h}
+            rx={6}
+            fill="url(#income-grad-dark)"
+            stroke="#3E8E5A"
+            strokeWidth="1.2"
+          />
+          <text
+            x={node.x + 11}
+            y={node.y + node.h / 2 - 4}
+            fill="#F5F5F5"
+            fontSize="11.5"
+            fontWeight="600"
+          >
+            {truncateText(node.label, 21)}
+          </text>
+          <text
+            x={node.x + 11}
+            y={node.y + node.h / 2 + 12}
+            fill="#C8E6C9"
+            fontSize="10.5"
+            fontFamily="var(--font-mono)"
+          >
+            {formatCurrency(node.amountCents)}
+          </text>
+        </g>
+      ))}
+
+      {/* Column 2: Explicit Named Bank Accounts (Proportional Neutral Gray) */}
+      {laneLayout.accountBoxes.map((acc) => {
+        const showInstitutionLine = acc.h >= 52;
+        return (
+          <g
+            key={acc.id}
+            className="cursor-pointer"
+            onMouseEnter={() =>
+              setHovered({
+                title: `${acc.label} (${acc.institution} · ${acc.ownership})`,
+                subtitle: `Entradas ${formatCurrency(acc.inflowCents)} · Saídas ${formatCurrency(acc.outflowCents)}`,
+                amountCents: acc.amountCents,
+                highlightKey: acc.id,
+              })
+            }
+            onMouseLeave={() => setHovered(null)}
+          >
+            <rect
+              x={acc.x}
+              y={acc.y}
+              width={acc.w}
+              height={acc.h}
+              rx={8}
+              className="fill-[#E4E4E7] dark:fill-[#212529] stroke-[#98989D] dark:stroke-[#6C757D]"
+              strokeWidth="1.5"
+            />
+            {showInstitutionLine ? (
+              <>
+                <text
+                  x={acc.x + acc.w / 2}
+                  y={acc.y + acc.h / 2 - 11}
+                  textAnchor="middle"
+                  className="fill-[#111111] dark:fill-[#F5F5F5]"
+                  fontSize="12"
+                  fontWeight="700"
+                >
+                  {truncateText(acc.label, 20)}
+                </text>
+                <text
+                  x={acc.x + acc.w / 2}
+                  y={acc.y + acc.h / 2 + 3}
+                  textAnchor="middle"
+                  className="fill-[#6E6E73] dark:fill-[#8E8E93]"
+                  fontSize="9.5"
+                  fontWeight="500"
+                >
+                  {truncateText(`${acc.institution} · ${acc.ownership}`, 24)}
+                </text>
+                <text
+                  x={acc.x + acc.w / 2}
+                  y={acc.y + acc.h / 2 + 17}
+                  textAnchor="middle"
+                  className="fill-[#3F3F46] dark:fill-[#D4D4D8]"
+                  fontSize="10.5"
+                  fontFamily="var(--font-mono)"
+                >
+                  {formatCurrency(acc.amountCents)}
+                </text>
+              </>
+            ) : (
+              <>
+                <text
+                  x={acc.x + acc.w / 2}
+                  y={acc.y + acc.h / 2 - 4}
+                  textAnchor="middle"
+                  className="fill-[#111111] dark:fill-[#F5F5F5]"
+                  fontSize="11.5"
+                  fontWeight="700"
+                >
+                  {truncateText(acc.label, 20)}
+                </text>
+                <text
+                  x={acc.x + acc.w / 2}
+                  y={acc.y + acc.h / 2 + 11}
+                  textAnchor="middle"
+                  className="fill-[#52525B] dark:fill-[#ADB5BD]"
+                  fontSize="10"
+                  fontFamily="var(--font-mono)"
+                >
+                  {formatCurrency(acc.amountCents)}
+                </text>
+              </>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Column 3: Payment Modalities & Specific Credit Cards (Neutral Gray, Strictly Isolated) */}
+      {laneLayout.modalityBoxes.map((node) => (
+        <g
+          key={node.id}
+          className="cursor-pointer"
+          onMouseEnter={() =>
+            setHovered({
+              title: node.label,
+              subtitle: `${node.subtitle || `Modalidade ${sub.ownership}`} (${node.percentage}%)`,
+              amountCents: node.amountCents,
+              highlightKey: `mod_${node.id}`,
+            })
+          }
+          onMouseLeave={() => setHovered(null)}
+        >
+          <rect
+            x={node.x}
+            y={node.y}
+            width={node.w}
+            height={node.h}
+            rx={6}
+            className={
+              node.isCreditCard
+                ? 'fill-[#EAEAE4] dark:fill-[#2B2F36] stroke-[#71717A] dark:stroke-[#6C757D]'
+                : 'fill-[#F0F0EC] dark:fill-[#343A40] stroke-[#B8B8B2] dark:stroke-[#495057]'
+            }
+            strokeWidth={node.isCreditCard ? '1.3' : '1'}
+          />
+          {node.isCreditCard && (
+            <rect
+              x={node.x + 1}
+              y={node.y + 4}
+              width={3}
+              height={Math.max(8, node.h - 8)}
+              rx={1.5}
+              className="fill-[#52525B] dark:fill-[#A1A1AA]"
+            />
+          )}
+          <text
+            x={node.x + (node.isCreditCard ? 12 : 11)}
+            y={node.y + node.h / 2 - 3}
+            className="fill-[#111111] dark:fill-[#E9ECEF]"
+            fontSize="11"
+            fontWeight="600"
+          >
+            {truncateText(node.label, 24)}
+          </text>
+          <text
+            x={node.x + (node.isCreditCard ? 12 : 11)}
+            y={node.y + node.h / 2 + 11}
+            className="fill-[#6E6E73] dark:fill-[#ADB5BD]"
+            fontSize="10"
+            fontFamily="var(--font-mono)"
+          >
+            {formatCurrency(node.amountCents)}
+            {node.isCreditCard ? ` · ${sub.ownership}` : ''}
+          </text>
+        </g>
+      ))}
+
+      {/* Column 4: Expense Nodes (Red Gradient) */}
+      {laneLayout.expenseBoxes.map((node) => (
+        <g
+          key={node.id}
+          className="cursor-pointer"
+          onMouseEnter={() =>
+            setHovered({
+              title: node.label,
+              subtitle: `Despesa ${sub.ownership} (${node.percentage}%)`,
+              amountCents: node.amountCents,
+              highlightKey: `exp_${node.id}`,
+            })
+          }
+          onMouseLeave={() => setHovered(null)}
+        >
+          <rect
+            x={node.x}
+            y={node.y}
+            width={node.w}
+            height={node.h}
+            rx={6}
+            fill="url(#expense-grad-dark)"
+            stroke="#B93838"
+            strokeWidth="1.2"
+          />
+          <text
+            x={node.x + 11}
+            y={node.y + node.h / 2 - 3}
+            fill="#F5F5F5"
+            fontSize="11.5"
+            fontWeight="600"
+          >
+            {truncateText(node.label, 24)}
+          </text>
+          <text
+            x={node.x + 11}
+            y={node.y + node.h / 2 + 11}
+            fill="#FFCDD2"
+            fontSize="10.5"
+            fontFamily="var(--font-mono)"
+          >
+            {formatCurrency(node.amountCents)}
+          </text>
+        </g>
+      ))}
+    </g>
+  );
 
   return (
     <div
@@ -356,27 +775,29 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
             Mapa de Fluxo Segregado (PJ & PF)
           </h2>
           <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
-            Fontes de Renda → Contas → Modalidades Isoladas → Despesas
+            Fontes de Renda → Contas Bancárias → Meios & Cartões → Despesas
           </p>
         </div>
 
-        {/* Live Inspector Readout (replaces noisy floating popups) */}
+        {/* Live Inspector Readout */}
         <div className="min-h-[34px] flex items-center sm:justify-end">
           {hovered ? (
-            <div className="flex items-center gap-3 text-xs bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2A2A2E] rounded-lg px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2A2A2E] rounded-lg px-3 py-1.5">
               <span className="text-[#6E6E73] dark:text-[#8E8E93]">{hovered.subtitle}</span>
-              <span className="font-medium text-[#111111] dark:text-[#F5F5F5]">{hovered.title}</span>
+              <span className="font-medium text-[#111111] dark:text-[#F5F5F5]">
+                {hovered.title}
+              </span>
               <span className="font-mono font-semibold tabular-nums text-[#111111] dark:text-white">
                 {formatCurrency(hovered.amountCents)}
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-4 text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+            <div className="flex items-center gap-3 text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
               <span>Renda</span>
               <span aria-hidden="true">·</span>
-              <span>Contas</span>
+              <span>Contas ({data.pj.accounts.length + data.pf.accounts.length})</span>
               <span aria-hidden="true">·</span>
-              <span>Modalidades</span>
+              <span>Cartões & Meios</span>
               <span aria-hidden="true">·</span>
               <span>Despesas</span>
             </div>
@@ -384,29 +805,26 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
         </div>
       </div>
 
-      {/* Responsive Horizontal Scroll Wrapper for Mobile / Narrow Viewports */}
+      {/* Responsive Horizontal Scroll Wrapper */}
       <div className="overflow-x-auto pb-2">
-        <div className="min-w-[820px]">
+        <div className="min-w-[840px]">
           <svg
             viewBox={`0 0 ${SVG_W} ${layout.totalSvgH}`}
             className="w-full h-auto select-none"
             role="img"
-            aria-label="Diagrama de fluxo de caixa segregado entre Pessoa Jurídica, Pessoa Física e Investimentos"
+            aria-label="Diagrama de fluxo de caixa segregado entre contas PJ, contas PF, cartões específicos e Investimentos"
           >
             <defs>
-              {/* Green Vertical Gradient for Income Sources (Top to Bottom) */}
               <linearGradient id="income-grad-dark" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#1B4332" />
                 <stop offset="100%" stopColor="#2D6A4F" />
               </linearGradient>
 
-              {/* Red Vertical Gradient for Expense Destinations (Top to Bottom) */}
               <linearGradient id="expense-grad-dark" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="#4A1515" />
                 <stop offset="100%" stopColor="#7A2020" />
               </linearGradient>
 
-              {/* Proportional Sankey Flow Gradients */}
               <linearGradient id="sankey-green-flow" x1="0" y1="0" x2="1" y2="0">
                 <stop offset="0%" stopColor="#2D6A4F" stopOpacity="0.45" />
                 <stop offset="100%" stopColor="#6C757D" stopOpacity="0.22" />
@@ -422,7 +840,6 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
                 <stop offset="100%" stopColor="#991B1B" stopOpacity="0.48" />
               </linearGradient>
 
-              {/* Arrowhead markers for vertical Investments links */}
               <marker
                 id="arrow-down-gray"
                 viewBox="0 0 10 10"
@@ -450,531 +867,121 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
             {/* Column Hierarchy Labels (Top) */}
             <g className="fill-[#6E6E73] dark:fill-[#8E8E93]" fontSize="11" fontWeight="600">
               <text x={COL1_X} y={18}>FONTES DE RENDA</text>
-              <text x={COL2_X} y={18}>CONTAS</text>
-              <text x={COL3_X} y={18}>MODALIDADES</text>
+              <text x={COL2_X} y={18}>CONTAS BANCÁRIAS</text>
+              <text x={COL3_X} y={18}>MODALIDADES & CARTÕES</text>
               <text x={COL4_X} y={18}>GASTOS / DESPESAS</text>
             </g>
 
             {/* SUBGRAPH 1: PESSOA JURÍDICA (PJ) */}
+            {renderSwimlane(
+              data.pj,
+              layout.pjLaneY,
+              layout.pjBoxH,
+              layout.pjLayout,
+              'SUB-REDE: PESSOA JURÍDICA (PJ)'
+            )}
+
+            {/* DIRECT NEUTRAL GRAY LINKS BETWEEN SPECIFIC PJ & PF ACCOUNTS */}
             <g>
-              <rect
-                x={12}
-                y={layout.pjLaneY}
-                width={SVG_W - 24}
-                height={layout.pjBoxH}
-                rx={10}
-                fill="none"
-                stroke="currentColor"
-                className="text-[#D4D4CE] dark:text-[#2E2E33]"
-                strokeWidth="1"
-                strokeDasharray="5 5"
-              />
-              <text
-                x={28}
-                y={layout.pjLaneY + 20}
-                fontSize="11"
-                fontWeight="600"
-                letterSpacing="0.04em"
-                className="fill-[#6E6E73] dark:fill-[#8E8E93]"
-              >
-                SUB-REDE: PESSOA JURÍDICA (PJ)
-              </text>
+              {data.transfers.links.length > 0 ? (
+                data.transfers.links.map((tLink, idx) => {
+                  const fromBox = layout.accountBoxById.get(tLink.fromAccountNodeId);
+                  const toBox = layout.accountBoxById.get(tLink.toAccountNodeId);
+                  if (!fromBox || !toBox) return null;
 
-              {/* PJ Sankey Ribbons */}
-              {layout.pjLayout.ribbons.map((r) => (
-                <path
-                  key={r.key}
-                  d={r.d}
-                  fill={r.fill}
-                  opacity={isDimmed(r.key) ? 0.16 : 0.85}
-                  className="transition-opacity duration-150 cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: r.hoverTitle,
-                      subtitle: r.hoverSubtitle,
-                      amountCents: r.amountCents,
-                      highlightKey: r.key,
-                    })
+                  const upperBox = tLink.direction === 'PJ_TO_PF' ? fromBox : toBox;
+                  const lowerBox = tLink.direction === 'PJ_TO_PF' ? toBox : fromBox;
+                  const isDirectAdjacent =
+                    pjLastAccountBox?.id === upperBox.id && pfFirstAccountBox?.id === lowerBox.id;
+
+                  const strokeW = Math.min(8, Math.max(2.5, tLink.amountCents / 120000));
+                  const offset =
+                    data.transfers.links.length > 1
+                      ? (idx - (data.transfers.links.length - 1) / 2) * 14
+                      : 0;
+
+                  const hoverHandlers = {
+                    onMouseEnter: () =>
+                      setHovered({
+                        title: `${tLink.fromAccountLabel} → ${tLink.toAccountLabel}`,
+                        subtitle:
+                          tLink.direction === 'PJ_TO_PF'
+                            ? 'Transferência PJ → PF (Pró-labore / Lucros)'
+                            : 'Transferência PF → PJ',
+                        amountCents: tLink.amountCents,
+                        highlightKey: `transfer_${idx}`,
+                      }),
+                    onMouseLeave: () => setHovered(null),
+                  };
+
+                  if (isDirectAdjacent) {
+                    const xPos = COL2_X + COL2_W / 2 + offset;
+                    return (
+                      <line
+                        key={`${tLink.direction}_${tLink.fromAccountNodeId}_${tLink.toAccountNodeId}`}
+                        x1={xPos}
+                        y1={upperBox.y + upperBox.h}
+                        x2={xPos}
+                        y2={lowerBox.y}
+                        stroke="#71717A"
+                        strokeWidth={strokeW}
+                        className="cursor-pointer hover:stroke-[#111111] dark:hover:stroke-white transition-colors"
+                        {...hoverHandlers}
+                      />
+                    );
                   }
-                  onMouseLeave={() => setHovered(null)}
-                />
-              ))}
 
-              {/* PJ Income Nodes (Green Gradient) */}
-              {layout.pjLayout.incomeBoxes.map((node) => (
-                <g
-                  key={node.id}
-                  className="cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: node.label,
-                      subtitle: `Renda PJ (${node.percentage}%)`,
-                      amountCents: node.amountCents,
-                      highlightKey: `inc_${node.id}`,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={6}
-                    fill="url(#income-grad-dark)"
-                    stroke="#3E8E5A"
-                    strokeWidth="1.2"
-                  />
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 - 4}
-                    fill="#F5F5F5"
-                    fontSize="12"
-                    fontWeight="600"
-                  >
-                    {truncateText(node.label, 22)}
-                  </text>
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 + 12}
-                    fill="#C8E6C9"
-                    fontSize="11"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {formatCurrency(node.amountCents)}
-                  </text>
-                </g>
-              ))}
+                  // Smooth gutter route along the left shoulder of Column 2 so it never crosses other account boxes
+                  const gutterX = COL2_X - 18 - idx * 8;
+                  const startY = upperBox.y + upperBox.h / 2;
+                  const endY = lowerBox.y + lowerBox.h / 2;
+                  const pathD = `M ${COL2_X} ${startY} C ${gutterX} ${startY}, ${gutterX} ${endY}, ${COL2_X} ${endY}`;
 
-              {/* Conta PJ Node (Proportional Neutral Gray) */}
-              <g
-                className="cursor-pointer"
-                onMouseEnter={() =>
-                  setHovered({
-                    title: 'Conta PJ (Volume Consolidado)',
-                    subtitle: `Entradas ${formatCurrency(data.pj.totalIncomeCents)} · Saídas ${formatCurrency(data.pj.totalExpenseCents)}`,
-                    amountCents: data.pj.accountVolumeCents,
-                    highlightKey: 'pj_account',
-                  })
-                }
-                onMouseLeave={() => setHovered(null)}
-              >
-                <rect
-                  x={layout.pjLayout.accountBox.x}
-                  y={layout.pjLayout.accountBox.y}
-                  width={layout.pjLayout.accountBox.w}
-                  height={layout.pjLayout.accountBox.h}
-                  rx={8}
-                  className="fill-[#E4E4E7] dark:fill-[#212529] stroke-[#98989D] dark:stroke-[#6C757D]"
-                  strokeWidth="1.5"
-                />
-                <text
-                  x={layout.pjLayout.accountBox.x + layout.pjLayout.accountBox.w / 2}
-                  y={layout.pjLayout.accountBox.y + layout.pjLayout.accountBox.h / 2 - 5}
-                  textAnchor="middle"
-                  className="fill-[#111111] dark:fill-[#F5F5F5]"
-                  fontSize="13"
-                  fontWeight="700"
-                >
-                  Conta PJ
-                </text>
-                <text
-                  x={layout.pjLayout.accountBox.x + layout.pjLayout.accountBox.w / 2}
-                  y={layout.pjLayout.accountBox.y + layout.pjLayout.accountBox.h / 2 + 12}
-                  textAnchor="middle"
-                  className="fill-[#52525B] dark:fill-[#ADB5BD]"
-                  fontSize="11"
-                  fontFamily="var(--font-mono)"
-                >
-                  {formatCurrency(data.pj.accountVolumeCents)}
-                </text>
-              </g>
-
-              {/* PJ Payment Modality Nodes (Neutral Gray, Strictly Isolated) */}
-              {layout.pjLayout.modalityBoxes.map((node) => (
-                <g
-                  key={node.id}
-                  className="cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: node.label,
-                      subtitle: `Modalidade PJ (${node.percentage}%)`,
-                      amountCents: node.amountCents,
-                      highlightKey: `mod_${node.id}`,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={6}
-                    className="fill-[#F0F0EC] dark:fill-[#343A40] stroke-[#B8B8B2] dark:stroke-[#495057]"
-                    strokeWidth="1"
-                  />
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 - 3}
-                    className="fill-[#111111] dark:fill-[#E9ECEF]"
-                    fontSize="11.5"
-                    fontWeight="600"
-                  >
-                    {truncateText(node.label, 20)}
-                  </text>
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 + 11}
-                    className="fill-[#6E6E73] dark:fill-[#ADB5BD]"
-                    fontSize="10.5"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {formatCurrency(node.amountCents)}
-                  </text>
-                </g>
-              ))}
-
-              {/* PJ Expense Nodes (Red Gradient) */}
-              {layout.pjLayout.expenseBoxes.map((node) => (
-                <g
-                  key={node.id}
-                  className="cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: node.label,
-                      subtitle: `Despesa PJ (${node.percentage}%)`,
-                      amountCents: node.amountCents,
-                      highlightKey: `exp_${node.id}`,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={6}
-                    fill="url(#expense-grad-dark)"
-                    stroke="#B93838"
-                    strokeWidth="1.2"
-                  />
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 - 3}
-                    fill="#F5F5F5"
-                    fontSize="11.5"
-                    fontWeight="600"
-                  >
-                    {truncateText(node.label, 24)}
-                  </text>
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 + 11}
-                    fill="#FFCDD2"
-                    fontSize="10.5"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {formatCurrency(node.amountCents)}
-                  </text>
-                </g>
-              ))}
-            </g>
-
-            {/* DIRECT STRAIGHT NEUTRAL GRAY LINKS BETWEEN CONTA PJ & CONTA PF (NO TEXT ON LINE) */}
-            <g>
-              {hasAnyTransfer ? (
-                <>
-                  {hasPjToPf && (
-                    <line
-                      x1={hasPfToPj ? pjCenterX - 10 : pjCenterX}
-                      y1={pjBottomY}
-                      x2={hasPfToPj ? pjCenterX - 10 : pjCenterX}
-                      y2={pfTopY}
+                  return (
+                    <path
+                      key={`${tLink.direction}_${tLink.fromAccountNodeId}_${tLink.toAccountNodeId}`}
+                      d={pathD}
+                      fill="none"
                       stroke="#71717A"
-                      strokeWidth={Math.min(10, Math.max(3, data.transfers.pjToPfCents / 120000))}
+                      strokeWidth={strokeW}
+                      strokeLinecap="round"
                       className="cursor-pointer hover:stroke-[#111111] dark:hover:stroke-white transition-colors"
-                      onMouseEnter={() =>
-                        setHovered({
-                          title: 'Conta PJ → Conta PF',
-                          subtitle: 'Transferência Direta (Pró-labore / Lucros)',
-                          amountCents: data.transfers.pjToPfCents,
-                          highlightKey: 'transfer_pj_pf',
-                        })
-                      }
-                      onMouseLeave={() => setHovered(null)}
+                      {...hoverHandlers}
                     />
-                  )}
-                  {hasPfToPj && (
-                    <line
-                      x1={hasPjToPf ? pjCenterX + 10 : pjCenterX}
-                      y1={pfTopY}
-                      x2={hasPjToPf ? pjCenterX + 10 : pjCenterX}
-                      y2={pjBottomY}
-                      stroke="#71717A"
-                      strokeWidth={Math.min(10, Math.max(3, data.transfers.pfToPjCents / 120000))}
-                      className="cursor-pointer hover:stroke-[#111111] dark:hover:stroke-white transition-colors"
-                      onMouseEnter={() =>
-                        setHovered({
-                          title: 'Conta PF → Conta PJ',
-                          subtitle: 'Aporte / Transferência Direta',
-                          amountCents: data.transfers.pfToPjCents,
-                          highlightKey: 'transfer_pf_pj',
-                        })
-                      }
-                      onMouseLeave={() => setHovered(null)}
-                    />
-                  )}
-                </>
+                  );
+                })
               ) : (
-                /* Quiet straight structural neutral connector when zero transfers in range */
-                <line
-                  x1={pjCenterX}
-                  y1={pjBottomY}
-                  x2={pjCenterX}
-                  y2={pfTopY}
-                  stroke="#71717A"
-                  strokeOpacity="0.35"
-                  strokeWidth="2"
-                />
+                pjLastAccountBox &&
+                pfFirstAccountBox && (
+                  <line
+                    x1={COL2_X + COL2_W / 2}
+                    y1={pjLastAccountBox.y + pjLastAccountBox.h}
+                    x2={COL2_X + COL2_W / 2}
+                    y2={pfFirstAccountBox.y}
+                    stroke="#71717A"
+                    strokeOpacity="0.35"
+                    strokeWidth="2"
+                  />
+                )
               )}
             </g>
 
             {/* SUBGRAPH 2: PESSOA FÍSICA (PF) */}
-            <g>
-              <rect
-                x={12}
-                y={layout.pfLaneY}
-                width={SVG_W - 24}
-                height={layout.pfBoxH}
-                rx={10}
-                fill="none"
-                stroke="currentColor"
-                className="text-[#D4D4CE] dark:text-[#2E2E33]"
-                strokeWidth="1"
-                strokeDasharray="5 5"
-              />
-              <text
-                x={28}
-                y={layout.pfLaneY + 20}
-                fontSize="11"
-                fontWeight="600"
-                letterSpacing="0.04em"
-                className="fill-[#6E6E73] dark:fill-[#8E8E93]"
-              >
-                SUB-REDE: PESSOA FÍSICA (PF)
-              </text>
-
-              {/* PF Sankey Ribbons */}
-              {layout.pfLayout.ribbons.map((r) => (
-                <path
-                  key={r.key}
-                  d={r.d}
-                  fill={r.fill}
-                  opacity={isDimmed(r.key) ? 0.16 : 0.85}
-                  className="transition-opacity duration-150 cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: r.hoverTitle,
-                      subtitle: r.hoverSubtitle,
-                      amountCents: r.amountCents,
-                      highlightKey: r.key,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                />
-              ))}
-
-              {/* PF Income Nodes (Green Gradient - Strictly Excludes Dividends!) */}
-              {layout.pfLayout.incomeBoxes.map((node) => (
-                <g
-                  key={node.id}
-                  className="cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: node.label,
-                      subtitle: `Renda PF (${node.percentage}%)`,
-                      amountCents: node.amountCents,
-                      highlightKey: `inc_${node.id}`,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={6}
-                    fill="url(#income-grad-dark)"
-                    stroke="#3E8E5A"
-                    strokeWidth="1.2"
-                  />
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 - 4}
-                    fill="#F5F5F5"
-                    fontSize="12"
-                    fontWeight="600"
-                  >
-                    {truncateText(node.label, 22)}
-                  </text>
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 + 12}
-                    fill="#C8E6C9"
-                    fontSize="11"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {formatCurrency(node.amountCents)}
-                  </text>
-                </g>
-              ))}
-
-              {/* Conta PF Node (Proportional Neutral Gray) */}
-              <g
-                className="cursor-pointer"
-                onMouseEnter={() =>
-                  setHovered({
-                    title: 'Conta PF (Volume Consolidado)',
-                    subtitle: `Entradas ${formatCurrency(data.pf.totalIncomeCents)} · Saídas ${formatCurrency(data.pf.totalExpenseCents)}`,
-                    amountCents: data.pf.accountVolumeCents,
-                    highlightKey: 'pf_account',
-                  })
-                }
-                onMouseLeave={() => setHovered(null)}
-              >
-                <rect
-                  x={layout.pfLayout.accountBox.x}
-                  y={layout.pfLayout.accountBox.y}
-                  width={layout.pfLayout.accountBox.w}
-                  height={layout.pfLayout.accountBox.h}
-                  rx={8}
-                  className="fill-[#E4E4E7] dark:fill-[#212529] stroke-[#98989D] dark:stroke-[#6C757D]"
-                  strokeWidth="1.5"
-                />
-                <text
-                  x={layout.pfLayout.accountBox.x + layout.pfLayout.accountBox.w / 2}
-                  y={layout.pfLayout.accountBox.y + layout.pfLayout.accountBox.h / 2 - 5}
-                  textAnchor="middle"
-                  className="fill-[#111111] dark:fill-[#F5F5F5]"
-                  fontSize="13"
-                  fontWeight="700"
-                >
-                  Conta PF
-                </text>
-                <text
-                  x={layout.pfLayout.accountBox.x + layout.pfLayout.accountBox.w / 2}
-                  y={layout.pfLayout.accountBox.y + layout.pfLayout.accountBox.h / 2 + 12}
-                  textAnchor="middle"
-                  className="fill-[#52525B] dark:fill-[#ADB5BD]"
-                  fontSize="11"
-                  fontFamily="var(--font-mono)"
-                >
-                  {formatCurrency(data.pf.accountVolumeCents)}
-                </text>
-              </g>
-
-              {/* PF Payment Modality Nodes (Neutral Gray, Strictly Isolated) */}
-              {layout.pfLayout.modalityBoxes.map((node) => (
-                <g
-                  key={node.id}
-                  className="cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: node.label,
-                      subtitle: `Modalidade PF (${node.percentage}%)`,
-                      amountCents: node.amountCents,
-                      highlightKey: `mod_${node.id}`,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={6}
-                    className="fill-[#F0F0EC] dark:fill-[#343A40] stroke-[#B8B8B2] dark:stroke-[#495057]"
-                    strokeWidth="1"
-                  />
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 - 3}
-                    className="fill-[#111111] dark:fill-[#E9ECEF]"
-                    fontSize="11.5"
-                    fontWeight="600"
-                  >
-                    {truncateText(node.label, 20)}
-                  </text>
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 + 11}
-                    className="fill-[#6E6E73] dark:fill-[#ADB5BD]"
-                    fontSize="10.5"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {formatCurrency(node.amountCents)}
-                  </text>
-                </g>
-              ))}
-
-              {/* PF Expense Nodes (Red Gradient) */}
-              {layout.pfLayout.expenseBoxes.map((node) => (
-                <g
-                  key={node.id}
-                  className="cursor-pointer"
-                  onMouseEnter={() =>
-                    setHovered({
-                      title: node.label,
-                      subtitle: `Despesa PF (${node.percentage}%)`,
-                      amountCents: node.amountCents,
-                      highlightKey: `exp_${node.id}`,
-                    })
-                  }
-                  onMouseLeave={() => setHovered(null)}
-                >
-                  <rect
-                    x={node.x}
-                    y={node.y}
-                    width={node.w}
-                    height={node.h}
-                    rx={6}
-                    fill="url(#expense-grad-dark)"
-                    stroke="#B93838"
-                    strokeWidth="1.2"
-                  />
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 - 3}
-                    fill="#F5F5F5"
-                    fontSize="11.5"
-                    fontWeight="600"
-                  >
-                    {truncateText(node.label, 24)}
-                  </text>
-                  <text
-                    x={node.x + 12}
-                    y={node.y + node.h / 2 + 11}
-                    fill="#FFCDD2"
-                    fontSize="10.5"
-                    fontFamily="var(--font-mono)"
-                  >
-                    {formatCurrency(node.amountCents)}
-                  </text>
-                </g>
-              ))}
-            </g>
+            {renderSwimlane(
+              data.pf,
+              layout.pfLaneY,
+              layout.pfBoxH,
+              layout.pfLayout,
+              'SUB-REDE: PESSOA FÍSICA (PF)'
+            )}
 
             {/* VERTICAL NEUTRAL GRAY LINKS: CONTA PF <-> CONSTANT-SIZE INVESTMENTS MODULE */}
             <g>
               {/* Left Vertical Line: Aportes (Conta PF -> Investimentos) */}
               <line
-                x1={pjCenterX - 28}
-                y1={pfBottomY}
-                x2={pjCenterX - 28}
+                x1={layout.invAnchorX - 28}
+                y1={layout.invAnchorTopY}
+                x2={layout.invAnchorX - 28}
                 y2={layout.invBox.y - 4}
                 stroke="#8E8E93"
                 strokeWidth={data.investments.contributionsCents > 0 ? 2.5 : 1.5}
@@ -983,7 +990,7 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
                 className="cursor-pointer"
                 onMouseEnter={() =>
                   setHovered({
-                    title: 'Aportes (Conta PF → Investimentos)',
+                    title: `Aportes (${data.investments.primaryPfAccountLabel} → Investimentos)`,
                     subtitle: 'Alocação Patrimonial',
                     amountCents: data.investments.contributionsCents,
                     highlightKey: 'inv_contrib',
@@ -992,7 +999,7 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
                 onMouseLeave={() => setHovered(null)}
               />
               <text
-                x={pjCenterX - 40}
+                x={layout.invAnchorX - 40}
                 y={layout.invBox.y - 18}
                 textAnchor="end"
                 fontSize="10.5"
@@ -1003,10 +1010,10 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
 
               {/* Right Vertical Line: Dividendos / Rendimentos (Investimentos -> Conta PF) */}
               <line
-                x1={pjCenterX + 28}
+                x1={layout.invAnchorX + 28}
                 y1={layout.invBox.y}
-                x2={pjCenterX + 28}
-                y2={pfBottomY + 4}
+                x2={layout.invAnchorX + 28}
+                y2={layout.invAnchorTopY + 4}
                 stroke="#8E8E93"
                 strokeWidth={data.investments.dividendsAndWithdrawalsCents > 0 ? 2.5 : 1.5}
                 strokeDasharray="4 4"
@@ -1014,7 +1021,7 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
                 className="cursor-pointer"
                 onMouseEnter={() =>
                   setHovered({
-                    title: 'Dividendos & Rendimentos (Investimentos → Conta PF)',
+                    title: `Dividendos & Rendimentos (Investimentos → ${data.investments.primaryPfAccountLabel})`,
                     subtitle: 'Retorno em Caixa',
                     amountCents: data.investments.dividendsAndWithdrawalsCents,
                     highlightKey: 'inv_div',
@@ -1023,7 +1030,7 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
                 onMouseLeave={() => setHovered(null)}
               />
               <text
-                x={pjCenterX + 40}
+                x={layout.invAnchorX + 40}
                 y={layout.invBox.y - 18}
                 textAnchor="start"
                 fontSize="10.5"
@@ -1064,7 +1071,6 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
                   className="fill-[#F3E8FF] dark:fill-[#2C104A] stroke-[#7E22CE] dark:stroke-[#9C27B0] hover:opacity-90 transition-opacity"
                   strokeWidth="1.6"
                 />
-                {/* Inner double-frame vertical accent bars reminiscent of Mermaid subroutine [[ INVESTIMENTOS ]] */}
                 <line
                   x1={layout.invBox.x + 9}
                   y1={layout.invBox.y + 1}
@@ -1101,9 +1107,9 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
       {/* Quiet Legend Footer */}
       <div className="mt-3 pt-3 border-t border-[#E5E5E0] dark:border-[#222225] flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
         <div className="flex flex-wrap items-center gap-4">
-          <span>Transferências PJ ⇄ PF exibidas como linhas retas neutras (sem dupla contagem)</span>
+          <span>Contas individuais e cartões específicos exibidos sem mistura PJ/PF</span>
           <span aria-hidden="true">·</span>
-          <span>Dividendos conectados exclusivamente a Investimentos → Conta PF</span>
+          <span>Dividendos conectados exclusivamente a Investimentos → PF</span>
         </div>
         <button
           type="button"

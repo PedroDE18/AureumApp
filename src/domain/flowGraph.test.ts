@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSplitCashFlowGraph, buildInvestmentsFlowGraph } from './flowGraph';
-import { FinancialAccount, Transaction, InvestmentAsset } from '../types';
+import { FinancialAccount, Transaction, InvestmentAsset, CreditCard } from '../types';
 
 const sampleAccounts: FinancialAccount[] = [
   {
@@ -226,3 +226,154 @@ test('buildInvestmentsFlowGraph aggregates classes and sorts holdings cleanly', 
   assert.equal(flow.classes[0].assetClass, 'RENDA_FIXA');
   assert.equal(flow.assets[0].ticker, 'TESOURO_SELIC');
 });
+
+test('buildSplitCashFlowGraph distinguishes individual named bank accounts and specific credit cards', () => {
+  const accounts: FinancialAccount[] = [
+    {
+      id: 'acc_itau_pf',
+      name: 'Itaú Personnalité PF',
+      institution: 'Itaú',
+      type: 'CHECKING',
+      ownership: 'PF',
+      currency: 'BRL',
+      initialBalanceCents: 300000,
+      isActive: true,
+    },
+    {
+      id: 'acc_nubank_pf',
+      name: 'Nubank PF',
+      institution: 'Nubank',
+      type: 'CHECKING',
+      ownership: 'PF',
+      currency: 'BRL',
+      initialBalanceCents: 200000,
+      isActive: true,
+    },
+  ];
+
+  const creditCards: CreditCard[] = [
+    {
+      id: 'card_nu_uv',
+      name: 'Nubank Ultravioleta',
+      institution: 'Nubank',
+      creditLimitCents: 2000000,
+      closingDay: 20,
+      dueDay: 1,
+      linkedAccountId: 'acc_nubank_pf',
+      currency: 'BRL',
+      color: '#5B21B6',
+    },
+    {
+      id: 'card_itau_black',
+      name: 'Itaú Mastercard Black',
+      institution: 'Itaú',
+      creditLimitCents: 2500000,
+      closingDay: 15,
+      dueDay: 25,
+      linkedAccountId: 'acc_itau_pf',
+      currency: 'BRL',
+      color: '#1E3A8A',
+    },
+  ];
+
+  const txs: Transaction[] = [
+    {
+      id: 'tx_inc_1',
+      type: 'INCOME',
+      amountCents: 500000,
+      currency: 'BRL',
+      date: '2026-11-01',
+      description: 'Salário',
+      category: 'Renda',
+      merchantOrSource: 'Empresa X',
+      accountId: 'acc_itau_pf',
+      paymentMethod: 'TRANSFER',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_inc_2',
+      type: 'INCOME',
+      amountCents: 150000,
+      currency: 'BRL',
+      date: '2026-11-02',
+      description: 'Reembolso',
+      category: 'Reembolso',
+      merchantOrSource: 'Consultoria Y',
+      accountId: 'acc_nubank_pf',
+      paymentMethod: 'PIX',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_cc_nu',
+      type: 'EXPENSE',
+      amountCents: 80000,
+      currency: 'BRL',
+      date: '2026-11-05',
+      description: 'Supermercado',
+      category: 'Alimentação',
+      accountId: 'acc_nubank_pf',
+      paymentMethod: 'CREDIT_CARD',
+      creditCardId: 'card_nu_uv',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_cc_itau',
+      type: 'EXPENSE',
+      amountCents: 120000,
+      currency: 'BRL',
+      date: '2026-11-06',
+      description: 'Passagem Aérea',
+      category: 'Viagem',
+      accountId: 'acc_itau_pf',
+      paymentMethod: 'CREDIT_CARD',
+      creditCardId: 'card_itau_black',
+      status: 'POSTED',
+    },
+    {
+      id: 'tx_cc_unassigned',
+      type: 'EXPENSE',
+      amountCents: 25000,
+      currency: 'BRL',
+      date: '2026-11-07',
+      description: 'Farmácia',
+      category: 'Saúde',
+      accountId: 'acc_itau_pf',
+      paymentMethod: 'CREDIT_CARD',
+      status: 'POSTED',
+    },
+  ];
+
+  const graph = buildSplitCashFlowGraph(accounts, txs, undefined, undefined, creditCards);
+
+  // Two distinct PF bank accounts must appear
+  assert.equal(graph.pf.accounts.length, 2);
+  const accLabels = graph.pf.accounts.map((a) => a.label);
+  assert.ok(accLabels.includes('Itaú Personnalité PF'));
+  assert.ok(accLabels.includes('Nubank PF'));
+
+  // Income links must route to exact accounts
+  assert.equal(graph.pf.incomeAccountLinks.length, 2);
+
+  // Three distinct credit card modality nodes: Nubank UV, Itaú Black, and Unassigned
+  const modLabels = graph.pf.modalities.map((m) => m.label);
+  assert.ok(modLabels.includes('Cartão · Nubank Ultravioleta'));
+  assert.ok(modLabels.includes('Cartão · Itaú Mastercard Black'));
+  assert.ok(modLabels.includes('Cartão (não especificado) PF'));
+
+  const nuMod = graph.pf.modalities.find((m) => m.label === 'Cartão · Nubank Ultravioleta');
+  const itauMod = graph.pf.modalities.find((m) => m.label === 'Cartão · Itaú Mastercard Black');
+  assert.equal(nuMod?.isCreditCard, true);
+  assert.equal(nuMod?.amountCents, 80000);
+  assert.equal(itauMod?.isCreditCard, true);
+  assert.equal(itauMod?.amountCents, 120000);
+
+  // Account-to-modality links must connect Nubank PF -> Nubank UV and Itaú PF -> Itaú Black
+  const nuLink = graph.pf.accountModalityLinks.find((l) => l.modalityId === nuMod?.id);
+  assert.equal(nuLink?.accountNodeId, 'pf_acc_acc_nubank_pf');
+  assert.equal(nuLink?.amountCents, 80000);
+
+  const itauLink = graph.pf.accountModalityLinks.find((l) => l.modalityId === itauMod?.id);
+  assert.equal(itauLink?.accountNodeId, 'pf_acc_acc_itau_pf');
+  assert.equal(itauLink?.amountCents, 120000);
+});
+
