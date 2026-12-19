@@ -727,35 +727,46 @@ export interface CardStatementBreakdown {
 
 /**
  * Splits a credit card's transactions into the referenced statement month vs future statements.
- * Payments carrying `billingMonth` strictly offset that statement month.
+ * Payments strictly offset their OWN billingMonth so historical bill payments never wipe out
+ * the current open statement. Respects manual per-month `statementStatuses` overrides.
  */
 export function calculateCardStatementBreakdown(
   card: CreditCard,
   transactions: Transaction[],
   referenceMonth: string = new Date().toISOString().slice(0, 7)
 ): CardStatementBreakdown {
-  let currentCharges = 0;
-  let currentPayments = 0;
-  let futureCharges = 0;
-  let futurePayments = 0;
+  const byMonth = new Map<string, { charges: number; payments: number }>();
 
   for (const tx of transactions) {
     if (tx.status === 'VOIDED') continue;
     if (tx.creditCardId !== card.id) continue;
 
-    const txMonth = tx.billingMonth || (isCreditCardExpense(tx) ? getStatementMonthForDate(tx.date, card) : tx.date.slice(0, 7));
+    const txMonth =
+      tx.billingMonth ||
+      (isCreditCardExpense(tx) ? getStatementMonthForDate(tx.date, card) : tx.date.slice(0, 7));
 
+    const cur = byMonth.get(txMonth) || { charges: 0, payments: 0 };
     if (isCreditCardExpense(tx)) {
-      if (txMonth <= referenceMonth) currentCharges += tx.amountCents;
-      else futureCharges += tx.amountCents;
+      cur.charges += tx.amountCents;
     } else if (tx.type === 'CARD_PAYMENT' || (tx.type === 'REFUND' && tx.paymentMethod === 'CREDIT_CARD')) {
-      if (txMonth <= referenceMonth) currentPayments += tx.amountCents;
-      else futurePayments += tx.amountCents;
+      cur.payments += tx.amountCents;
     }
+    byMonth.set(txMonth, cur);
   }
 
-  const currentBillCents = Math.max(0, currentCharges - currentPayments);
-  const futureInstallmentsCents = Math.max(0, futureCharges - futurePayments);
+  let currentBillCents = 0;
+  let futureInstallmentsCents = 0;
+
+  for (const [ym, info] of byMonth.entries()) {
+    const override = card.statementStatuses?.[ym]?.status;
+    if (override === 'PAID' || override === 'INSTALLMENT') continue;
+    const remaining = Math.max(0, info.charges - info.payments);
+    if (ym === referenceMonth) {
+      currentBillCents = remaining;
+    } else if (ym > referenceMonth) {
+      futureInstallmentsCents += remaining;
+    }
+  }
 
   return {
     referenceMonth,

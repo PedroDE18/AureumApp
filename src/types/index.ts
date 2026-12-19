@@ -93,6 +93,13 @@ export interface Transaction {
   resolutionStatus?: 'UNRESOLVED' | 'RESOLVED' | 'MARKED_UNKNOWN';
 }
 
+export type StatementStatus = 'OPEN' | 'CLOSED' | 'PAID' | 'INSTALLMENT';
+
+export interface StatementOverride {
+  status: StatementStatus;
+  note?: string; // e.g. "Parcelada em 6x de R$ 250,00"
+}
+
 export interface CreditCard {
   id: string;
   name: string;
@@ -103,6 +110,7 @@ export interface CreditCard {
   linkedAccountId: string; // checking account for settlement
   currency: Currency;
   color: string;
+  statementStatuses?: Record<string, StatementOverride>; // keyed by YYYY-MM
 }
 
 export interface InstallmentPlan {

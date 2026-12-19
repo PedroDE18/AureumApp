@@ -73,6 +73,9 @@ export const ContasView: React.FC<ContasViewProps> = ({
 }) => {
   const [expandedHistoryCardId, setExpandedHistoryCardId] = useState<string | null>(null);
   const [assignTargetCardId, setAssignTargetCardId] = useState<string>('');
+  const [editingStatementKey, setEditingStatementKey] = useState<string | null>(null); // `${cardId}:${ym}`
+  const [statementStatusDraft, setStatementStatusDraft] = useState<'OPEN' | 'CLOSED' | 'PAID' | 'INSTALLMENT'>('OPEN');
+  const [statementNoteDraft, setStatementNoteDraft] = useState('');
   const [filterOwnership, setFilterOwnership] = useState<'ALL' | AccountOwnership>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isAddCardModalOpen, setIsAddCardModalOpen] = useState(false);
@@ -633,6 +636,22 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   <div className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5] font-mono tabular-nums mt-1">
                     {formatCurrency(currentBalanceCents)}
                   </div>
+                  {(() => {
+                    const cardPayTotal = state.transactions
+                      .filter(
+                        (t) =>
+                          t.status !== 'VOIDED' &&
+                          t.type === 'CARD_PAYMENT' &&
+                          t.accountId === account.id
+                      )
+                      .reduce((sum, t) => sum + t.amountCents, 0);
+                    if (cardPayTotal === 0) return null;
+                    return (
+                      <span className="text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93] block mt-1">
+                        Inclui {formatCurrency(cardPayTotal)} em pagamentos de fatura registrados
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 {/* Associated Credit Cards Preview */}
@@ -1098,38 +1117,137 @@ export const ContasView: React.FC<ContasViewProps> = ({
                           {isExpanded ? 'Ocultar faturas' : `Ver histórico de faturas (${months.length})`}
                         </button>
                         {isExpanded && (
-                          <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                          <div className="mt-2 space-y-1.5 max-h-64 overflow-y-auto pr-1">
                             {months.map(([ym, info]) => {
                               const rem = Math.max(0, info.charges - info.payments);
                               const isFuture = ym > breakdown.referenceMonth;
-                              const isPaid = rem === 0 && info.charges > 0;
+                              const override = card.statementStatuses?.[ym];
+                              const effectiveStatus =
+                                override?.status ||
+                                (rem === 0 && info.charges > 0
+                                  ? 'PAID'
+                                  : isFuture
+                                  ? 'OPEN'
+                                  : ym < breakdown.referenceMonth
+                                  ? 'CLOSED'
+                                  : 'OPEN');
+                              const stKey = `${card.id}:${ym}`;
+                              const isEditingSt = editingStatementKey === stKey;
+                              const statusLabel =
+                                effectiveStatus === 'PAID'
+                                  ? 'Paga'
+                                  : effectiveStatus === 'INSTALLMENT'
+                                  ? 'Parcelada'
+                                  : effectiveStatus === 'CLOSED'
+                                  ? `Fechada · ${formatCurrency(rem)}`
+                                  : isFuture
+                                  ? 'Futura'
+                                  : `Aberta · ${formatCurrency(rem)}`;
+                              const statusClass =
+                                effectiveStatus === 'PAID'
+                                  ? 'bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#166534] dark:text-[#4ADE80]'
+                                  : effectiveStatus === 'INSTALLMENT'
+                                  ? 'bg-[#FEF3C7] dark:bg-[#291E08]/60 text-[#92400E] dark:text-[#FBBF24]'
+                                  : isFuture
+                                  ? 'bg-[#EBEBE6] dark:bg-[#27272A] text-[#6E6E73] dark:text-[#A1A1AA]'
+                                  : 'bg-[#FEF2F2] dark:bg-[#2A1215] text-[#991B1B] dark:text-[#FCA5A5]';
+
                               return (
                                 <div
                                   key={ym}
-                                  className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225]"
+                                  className="rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225] p-2 space-y-1.5"
                                 >
-                                  <div>
-                                    <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">{ym}</span>
-                                    <span className="ml-2 text-[#6E6E73] dark:text-[#8E8E93]">
-                                      {info.count} {info.count === 1 ? 'compra' : 'compras'}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-[#111111] dark:text-[#F5F5F5] tabular-nums">
-                                      {formatCurrency(info.charges)}
-                                    </span>
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                        isPaid
-                                          ? 'bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#166534] dark:text-[#4ADE80]'
-                                          : isFuture
-                                          ? 'bg-[#EBEBE6] dark:bg-[#27272A] text-[#6E6E73] dark:text-[#A1A1AA]'
-                                          : 'bg-[#FEF2F2] dark:bg-[#2A1215] text-[#991B1B] dark:text-[#FCA5A5]'
-                                      }`}
-                                    >
-                                      {isPaid ? 'Paga' : isFuture ? 'Futura' : `Aberta ${formatCurrency(rem)}`}
-                                    </span>
-                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditingSt) {
+                                        setEditingStatementKey(null);
+                                      } else {
+                                        setEditingStatementKey(stKey);
+                                        setStatementStatusDraft(effectiveStatus);
+                                        setStatementNoteDraft(override?.note || '');
+                                      }
+                                    }}
+                                    className="w-full flex items-center justify-between text-[11px] font-mono cursor-pointer text-left"
+                                  >
+                                    <div>
+                                      <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">{ym}</span>
+                                      <span className="ml-2 text-[#6E6E73] dark:text-[#8E8E93]">
+                                        {info.count} {info.count === 1 ? 'compra' : 'compras'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-[#111111] dark:text-[#F5F5F5] tabular-nums">
+                                        {formatCurrency(info.charges)}
+                                      </span>
+                                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusClass}`}>
+                                        {statusLabel}
+                                      </span>
+                                    </div>
+                                  </button>
+
+                                  {override?.note && !isEditingSt && (
+                                    <p className="text-[10px] text-[#6E6E73] dark:text-[#8E8E93] font-mono px-0.5">
+                                      {override.note}
+                                    </p>
+                                  )}
+
+                                  {isEditingSt && (
+                                    <div className="pt-1.5 border-t border-[#E5E5E0] dark:border-[#222225] space-y-1.5 text-[11px]">
+                                      <div className="flex flex-wrap gap-1">
+                                        {(['OPEN', 'CLOSED', 'PAID', 'INSTALLMENT'] as const).map((st) => (
+                                          <button
+                                            key={st}
+                                            type="button"
+                                            onClick={() => setStatementStatusDraft(st)}
+                                            className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                              statementStatusDraft === st
+                                                ? 'bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B]'
+                                                : 'bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#6E6E73]'
+                                            }`}
+                                          >
+                                            {st === 'OPEN' ? 'Aberta' : st === 'CLOSED' ? 'Fechada' : st === 'PAID' ? 'Paga' : 'Parcelada'}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      <input
+                                        type="text"
+                                        placeholder="Detalhe (ex: Parcelada em 6x de R$ 250,00)"
+                                        value={statementNoteDraft}
+                                        onChange={(e) => setStatementNoteDraft(e.target.value)}
+                                        className="w-full px-2 py-1 rounded bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[11px] text-[#111111] dark:text-[#F5F5F5]"
+                                      />
+                                      <div className="flex gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingStatementKey(null)}
+                                          className="flex-1 py-1 rounded border border-[#E5E5E0] dark:border-[#27272A] text-[10px] text-[#6E6E73] cursor-pointer"
+                                        >
+                                          Cancelar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextStatuses = {
+                                              ...(card.statementStatuses || {}),
+                                              [ym]: {
+                                                status: statementStatusDraft,
+                                                note: statementNoteDraft.trim() || undefined,
+                                              },
+                                            };
+                                            onUpdateCreditCard({
+                                              ...card,
+                                              statementStatuses: nextStatuses,
+                                            });
+                                            setEditingStatementKey(null);
+                                          }}
+                                          className="flex-1 py-1 rounded bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-[10px] font-semibold cursor-pointer"
+                                        >
+                                          Salvar Status
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })}
