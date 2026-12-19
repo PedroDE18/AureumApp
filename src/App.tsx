@@ -999,6 +999,22 @@ export default function App() {
     showNotification('Meta removida.');
   };
 
+  const handleAddBudget = (budget: Budget) => {
+    setState((prev) => ({
+      ...prev,
+      budgets: [budget, ...prev.budgets.filter((b) => b.category !== budget.category)],
+    }));
+    showNotification(`Orçamento de "${budget.category}" criado.`);
+  };
+
+  const handleDeleteBudget = (budgetId: string) => {
+    setState((prev) => ({
+      ...prev,
+      budgets: prev.budgets.filter((b) => b.id !== budgetId),
+    }));
+    showNotification('Orçamento removido.');
+  };
+
   const handleUpdateBudget = (budget: Budget) => {
     setState((prev) => ({
       ...prev,
@@ -1803,6 +1819,8 @@ export default function App() {
               onUpdateGoal={handleUpdateGoal}
               onDeleteGoal={handleDeleteGoal}
               onTransferToGoal={handleTransferToGoal}
+              onAddBudget={handleAddBudget}
+              onDeleteBudget={handleDeleteBudget}
               onUpdateBudget={handleUpdateBudget}
             />
           )}

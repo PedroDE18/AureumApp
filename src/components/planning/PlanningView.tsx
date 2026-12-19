@@ -23,6 +23,8 @@ interface PlanningViewProps {
   onUpdateGoal: (goal: SavingsGoal) => void;
   onDeleteGoal: (goalId: string) => void;
   onTransferToGoal?: (goalId: string, accountId: string, amountCents: number, dateIso: string) => void;
+  onAddBudget?: (budget: Budget) => void;
+  onDeleteBudget?: (budgetId: string) => void;
   onUpdateBudget?: (budget: Budget) => void;
 }
 
@@ -32,8 +34,13 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
   onUpdateGoal,
   onDeleteGoal,
   onTransferToGoal,
+  onAddBudget,
+  onDeleteBudget,
   onUpdateBudget,
 }) => {
+  const [isAddingBudget, setIsAddingBudget] = useState(false);
+  const [newBudgetCategory, setNewBudgetCategory] = useState('');
+  const [newBudgetLimitInput, setNewBudgetLimitInput] = useState('');
   const bankAccounts = state.accounts.filter((a) => a.type !== 'CREDIT_CARD');
   const [transferGoalId, setTransferGoalId] = useState<string | null>(null);
   const [transferAmountInput, setTransferAmountInput] = useState('');
@@ -502,11 +509,103 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
 
       {/* Monthly Budgets by Category */}
       <section className="bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 space-y-5">
-        <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
           <h2 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
             Orçamento Mensal ({currentMonthPrefix.split('-').reverse().join('/')})
           </h2>
+          {onAddBudget && !isAddingBudget && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsAddingBudget(true);
+                setNewBudgetCategory('');
+                setNewBudgetLimitInput('');
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Novo Orçamento</span>
+            </button>
+          )}
         </div>
+
+        {isAddingBudget && onAddBudget && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const limitCents = parseCurrencyToCents(newBudgetLimitInput);
+              const cat = newBudgetCategory.trim();
+              if (!cat || limitCents <= 0) return;
+              onAddBudget({
+                id: `bud_${Date.now()}`,
+                category: cat,
+                monthlyLimitCents: limitCents,
+                monthYear: currentMonthPrefix,
+              });
+              setIsAddingBudget(false);
+              setNewBudgetCategory('');
+              setNewBudgetLimitInput('');
+            }}
+            className="p-3.5 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225] flex flex-col sm:flex-row gap-2"
+          >
+            <input
+              type="text"
+              list="budget-categories-list"
+              required
+              placeholder="Categoria (ex: Alimentação)"
+              value={newBudgetCategory}
+              onChange={(e) => setNewBudgetCategory(e.target.value)}
+              className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#111111] dark:text-[#F5F5F5]"
+            />
+            <datalist id="budget-categories-list">
+              {Array.from(
+                new Set([
+                  'Alimentação',
+                  'Transporte',
+                  'Moradia & Consultório',
+                  'Saúde',
+                  'Lazer & Cultura',
+                  'Educação & Livros',
+                  'Serviços & Assinaturas',
+                  'Outros',
+                  ...Object.keys(spendingByCategory),
+                ])
+              ).map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+            <input
+              type="text"
+              inputMode="decimal"
+              required
+              placeholder="Teto mensal (R$)"
+              value={newBudgetLimitInput}
+              onChange={(e) => setNewBudgetLimitInput(e.target.value)}
+              className="sm:w-36 px-3 py-2 rounded-lg bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+            />
+            <div className="flex gap-1.5">
+              <button
+                type="submit"
+                className="px-3.5 py-2 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+              >
+                Salvar
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsAddingBudget(false)}
+                className="px-3 py-2 rounded-lg border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#6E6E73] cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
+
+        {state.budgets.length === 0 ? (
+          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] py-2">
+            Nenhum teto mensal configurado ainda. Clique em <strong>Novo Orçamento</strong> ou defina um teto direto pelos gastos do mês abaixo.
+          </p>
+        ) : null}
 
         <div className="divide-y divide-[#E5E5E0] dark:divide-[#222225]">
           {state.budgets.map((budget) => {
@@ -538,6 +637,16 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                         className="p-1 text-[#98989D] hover:text-[#111111] dark:hover:text-white cursor-pointer"
                       >
                         <Edit3 className="w-3 h-3" />
+                      </button>
+                    )}
+                    {!isEditing && onDeleteBudget && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteBudget(budget.id)}
+                        aria-label={`Remover orçamento de ${budget.category}`}
+                        className="p-1 text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     )}
                   </div>
@@ -611,6 +720,64 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
             );
           })}
         </div>
+
+        {/* Unbudgeted Monthly Spending by Category */}
+        {(() => {
+          const budgetedSet = new Set(state.budgets.map((b) => b.category));
+          const unbudgeted = Object.entries(spendingByCategory)
+            .filter(([cat, cents]) => cents > 0 && !budgetedSet.has(cat))
+            .sort((a, b) => b[1] - a[1]);
+          if (unbudgeted.length === 0) return null;
+          const totalUnbudgeted = unbudgeted.reduce((sum, [, c]) => sum + c, 0);
+          return (
+            <div className="pt-4 border-t border-[#E5E5E0] dark:border-[#222225] space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                  Gastos do mês sem teto definido
+                </span>
+                <span className="font-mono font-semibold text-[#6E6E73] dark:text-[#8E8E93] tabular-nums">
+                  {formatCurrency(totalUnbudgeted)}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {unbudgeted.map(([cat, cents]) => {
+                  const sharePct = Math.round((cents / Math.max(1, totalUnbudgeted)) * 100);
+                  return (
+                    <div key={cat} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-[#111111] dark:text-[#F5F5F5] truncate">{cat}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]">
+                            {formatCurrency(cents)} ({sharePct}%)
+                          </span>
+                          {onAddBudget && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsAddingBudget(true);
+                                setNewBudgetCategory(cat);
+                                setNewBudgetLimitInput((cents / 100).toFixed(2).replace('.', ','));
+                              }}
+                              className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#EBEBE6] dark:bg-[#27272A] text-[#111111] dark:text-[#F5F5F5] hover:opacity-80 cursor-pointer"
+                            >
+                              + Teto
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="w-full bg-[#EBEBE6] dark:bg-[#222225] h-1 rounded-full overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#6E6E73] dark:bg-[#8E8E93]"
+                          style={{ width: `${sharePct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Add / Edit Goal Modal */}
