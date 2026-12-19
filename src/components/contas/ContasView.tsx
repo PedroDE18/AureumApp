@@ -54,6 +54,8 @@ interface ContasViewProps {
     monthlyInterestRatePct: number,
     billingMonth: string
   ) => void;
+  onReconcileAccountBalance?: (accountId: string, targetBalanceCents: number) => void;
+  onReconcileCardStatement?: (card: CreditCard, targetBillCents: number, referenceMonth: string) => void;
   onAssignUnassignedCardExpenses?: (targetCardId: string) => void;
 }
 
@@ -69,6 +71,8 @@ export const ContasView: React.FC<ContasViewProps> = ({
   onRemoveCreditCard,
   onPayCreditCardBill,
   onInstallmentCardBill,
+  onReconcileAccountBalance,
+  onReconcileCardStatement,
   onAssignUnassignedCardExpenses,
 }) => {
   const [expandedHistoryCardId, setExpandedHistoryCardId] = useState<string | null>(null);
@@ -76,6 +80,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
   const [editingStatementKey, setEditingStatementKey] = useState<string | null>(null); // `${cardId}:${ym}`
   const [statementStatusDraft, setStatementStatusDraft] = useState<'OPEN' | 'CLOSED' | 'PAID' | 'INSTALLMENT'>('OPEN');
   const [statementNoteDraft, setStatementNoteDraft] = useState('');
+  const [reconcilingAccId, setReconcilingAccId] = useState<string | null>(null);
+  const [reconcileAccInput, setReconcileAccInput] = useState('');
+  const [reconcilingCardId, setReconcilingCardId] = useState<string | null>(null);
+  const [reconcileCardInput, setReconcileCardInput] = useState('');
   const [filterOwnership, setFilterOwnership] = useState<'ALL' | AccountOwnership>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isAddCardModalOpen, setIsAddCardModalOpen] = useState(false);
@@ -630,12 +638,52 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
                 {/* Balance */}
                 <div>
-                  <span className="text-xs text-[#6E6E73] dark:text-[#8E8E93] block">
-                    Saldo Disponível
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#6E6E73] dark:text-[#8E8E93] block">
+                      Saldo Disponível
+                    </span>
+                    {onReconcileAccountBalance && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReconcilingAccId(reconcilingAccId === account.id ? null : account.id);
+                          setReconcileAccInput((currentBalanceCents / 100).toFixed(2).replace('.', ','));
+                        }}
+                        className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:underline cursor-pointer"
+                      >
+                        Conciliar saldo
+                      </button>
+                    )}
+                  </div>
                   <div className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5] font-mono tabular-nums mt-1">
                     {formatCurrency(currentBalanceCents)}
                   </div>
+                  {reconcilingAccId === account.id && onReconcileAccountBalance && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const targetCents = parseCurrencyToCents(reconcileAccInput);
+                        onReconcileAccountBalance(account.id, targetCents);
+                        setReconcilingAccId(null);
+                      }}
+                      className="mt-2 flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Ex: 277,68"
+                        value={reconcileAccInput}
+                        onChange={(e) => setReconcileAccInput(e.target.value)}
+                        className="w-32 px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                      />
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                      >
+                        Ajustar
+                      </button>
+                    </form>
+                  )}
                 </div>
 
                 {/* Associated Credit Cards Preview */}
@@ -1070,6 +1118,59 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   )}
 
                   {/* Statement History Toggle & Breakdown */}
+                  {onReconcileCardStatement && (
+                    <div className="pt-2 border-t border-[#E5E5E0]/70 dark:border-[#222225]/70">
+                      {reconcilingCardId === card.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const targetCents = parseCurrencyToCents(reconcileCardInput);
+                            onReconcileCardStatement(card, targetCents, breakdown.referenceMonth);
+                            setReconcilingCardId(null);
+                          }}
+                          className="space-y-2"
+                        >
+                          <p className="text-[10px] text-[#6E6E73] dark:text-[#8E8E93]">
+                            Define a fatura <strong>{breakdown.referenceMonth}</strong> exatamente neste valor e marca faturas anteriores como <strong>Pagas</strong> (sem debitar a conta).
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Ex: 1833,62"
+                              value={reconcileCardInput}
+                              onChange={(e) => setReconcileCardInput(e.target.value)}
+                              className="w-32 px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                            />
+                            <button
+                              type="submit"
+                              className="px-3 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                            >
+                              Conciliar {breakdown.referenceMonth}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReconcilingCardId(null)}
+                              className="px-2 py-1.5 text-[11px] text-[#6E6E73] cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReconcilingCardId(card.id);
+                            setReconcileCardInput((openBillCents / 100).toFixed(2).replace('.', ','));
+                          }}
+                          className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:underline cursor-pointer"
+                        >
+                          Conciliar fatura {breakdown.referenceMonth} e quitar anteriores
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {(() => {
                     const cardTxs = state.transactions.filter(
                       (t) => t.status !== 'VOIDED' && t.creditCardId === card.id

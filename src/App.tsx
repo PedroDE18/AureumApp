@@ -58,9 +58,12 @@ import {
   OrdemSugerida,
 } from './domain/investmentEngine';
 import {
+  calculateAccountBalances,
+  calculateCardStatementBreakdown,
   formatCurrency,
   generateInstallmentSchedule,
   getDefaultAccount,
+  getEffectiveStatementMonth,
   getStatementMonthForDate,
 } from './domain/financial';
 
@@ -738,6 +741,83 @@ export default function App() {
 
     showNotification(
       `Fatura ${resolvedMonth} de ${card.name} paga (${formatCurrency(amountCents)}).`
+    );
+  };
+
+  const handleReconcileAccountBalance = (accountId: string, targetBalanceCents: number) => {
+    setState((prev) => {
+      const account = prev.accounts.find((a) => a.id === accountId);
+      if (!account) return prev;
+      const balances = calculateAccountBalances(prev.accounts, prev.transactions);
+      const current = balances[accountId] ?? account.initialBalanceCents;
+      const delta = targetBalanceCents - current;
+      if (delta === 0) return prev;
+      return {
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.id === accountId
+            ? { ...a, initialBalanceCents: a.initialBalanceCents + delta }
+            : a
+        ),
+      };
+    });
+    showNotification(`Saldo conciliado para ${formatCurrency(targetBalanceCents)}.`);
+  };
+
+  const handleReconcileCardStatement = (
+    card: CreditCard,
+    targetBillCents: number,
+    referenceMonth: string
+  ) => {
+    setState((prev) => {
+      // 1. Mark every statement strictly before referenceMonth as PAID (no cash debit)
+      const nextStatuses: Record<string, { status: 'OPEN' | 'CLOSED' | 'PAID' | 'INSTALLMENT'; note?: string }> = {
+        ...(card.statementStatuses || {}),
+      };
+      for (const t of prev.transactions) {
+        if (t.status === 'VOIDED' || t.creditCardId !== card.id) continue;
+        const m = getEffectiveStatementMonth(t, card);
+        if (m < referenceMonth && nextStatuses[m]?.status !== 'INSTALLMENT') {
+          nextStatuses[m] = { status: 'PAID', note: nextStatuses[m]?.note };
+        }
+      }
+
+      // 2. Compute current open bill for referenceMonth after marking older months PAID
+      const tempCard: CreditCard = { ...card, statementStatuses: nextStatuses };
+      const breakdown = calculateCardStatementBreakdown(tempCard, prev.transactions, referenceMonth);
+      const delta = targetBillCents - breakdown.currentBillCents;
+
+      const updatedCards = prev.creditCards.map((c) => (c.id === card.id ? tempCard : c));
+      if (delta === 0) {
+        return { ...prev, creditCards: updatedCards };
+      }
+
+      const adjTx: Transaction = {
+        id: `tx_cc_adj_${Date.now()}`,
+        type: delta > 0 ? 'EXPENSE' : 'REFUND',
+        amountCents: Math.abs(delta),
+        currency: card.currency || 'BRL',
+        date: `${referenceMonth}-01`,
+        billingMonth: referenceMonth,
+        billingMonthManual: true,
+        description: `Ajuste de Conciliação · ${card.name} (${referenceMonth})`,
+        category: 'Outros',
+        accountId: card.linkedAccountId,
+        creditCardId: card.id,
+        paymentMethod: 'CREDIT_CARD',
+        merchantOrSource: card.institution,
+        status: 'POSTED',
+      };
+
+      return {
+        ...prev,
+        creditCards: updatedCards,
+        transactions: [adjTx, ...prev.transactions],
+      };
+    });
+
+    showNotification(
+      `Fatura ${referenceMonth} de ${card.name} conciliada em ${formatCurrency(targetBillCents)} (faturas anteriores marcadas como pagas).`
     );
   };
 
@@ -1668,6 +1748,8 @@ export default function App() {
               onRemoveCreditCard={handleRemoveCreditCard}
               onPayCreditCardBill={handlePayCreditCardBill}
               onInstallmentCardBill={handleInstallmentCardBill}
+              onReconcileAccountBalance={handleReconcileAccountBalance}
+              onReconcileCardStatement={handleReconcileCardStatement}
               onAssignUnassignedCardExpenses={handleAssignUnassignedCardExpenses}
             />
           )}
