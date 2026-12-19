@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Plus,
+  Pencil,
   Trash2,
   X,
   Star,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
 import {
+  calculateCardStatementBreakdown,
   calculateCashAccountsSummary,
   calculateCreditCardLiabilities,
   formatCurrency,
@@ -30,15 +32,25 @@ interface ContasViewProps {
   state: AppState;
   onOpenQuickAdd: () => void;
   onAddAccount: (account: FinancialAccount, linkedCard?: CreditCard) => void;
+  onUpdateAccount: (account: FinancialAccount) => void;
   onRemoveAccount: (accountId: string) => void;
   onSetDefaultAccount: (accountId: string) => void;
   onAddCreditCard: (card: CreditCard) => void;
+  onUpdateCreditCard: (card: CreditCard) => void;
   onRemoveCreditCard: (cardId: string) => void;
   onPayCreditCardBill: (
     card: CreditCard,
     amountCents: number,
     payingAccountId: string,
-    dateIso: string
+    dateIso: string,
+    billingMonth?: string
+  ) => void;
+  onInstallmentCardBill: (
+    card: CreditCard,
+    amountCents: number,
+    installmentCount: number,
+    monthlyInterestRatePct: number,
+    billingMonth: string
   ) => void;
 }
 
@@ -46,15 +58,20 @@ export const ContasView: React.FC<ContasViewProps> = ({
   state,
   onOpenQuickAdd,
   onAddAccount,
+  onUpdateAccount,
   onRemoveAccount,
   onSetDefaultAccount,
   onAddCreditCard,
+  onUpdateCreditCard,
   onRemoveCreditCard,
   onPayCreditCardBill,
+  onInstallmentCardBill,
 }) => {
   const [filterOwnership, setFilterOwnership] = useState<'ALL' | AccountOwnership>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isAddCardModalOpen, setIsAddCardModalOpen] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<FinancialAccount | null>(null);
+  const [editingCard, setEditingCard] = useState<CreditCard | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [confirmRemoveCardId, setConfirmRemoveCardId] = useState<string | null>(null);
 
@@ -63,6 +80,14 @@ export const ContasView: React.FC<ContasViewProps> = ({
   const [payAmountInput, setPayAmountInput] = useState('');
   const [payAccountId, setPayAccountId] = useState('');
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payBillingMonth, setPayBillingMonth] = useState(() => new Date().toISOString().slice(0, 7));
+
+  // Installment bill inline state
+  const [installmentCardId, setInstallmentCardId] = useState<string | null>(null);
+  const [instBillAmountInput, setInstBillAmountInput] = useState('');
+  const [instBillCount, setInstBillCount] = useState(6);
+  const [instBillInterestInput, setInstBillInterestInput] = useState('');
+  const [instBillMonth, setInstBillMonth] = useState(() => new Date().toISOString().slice(0, 7));
 
   // New Account Form States
   const [name, setName] = useState('');
@@ -156,6 +181,32 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
     const initialBalanceCents = parseCurrencyToCents(initialBalanceInput);
     const parsedRate = parseFloat(yieldRateInput.replace(',', '.')) || 100;
+    if (editingAccount) {
+      onUpdateAccount({
+        ...editingAccount,
+        name: name.trim(),
+        institution: institution.trim(),
+        type,
+        ownership,
+        initialBalanceCents,
+        isDefault: setAsDefault || editingAccount.isDefault,
+        notes: notes.trim() || undefined,
+        yieldConfig:
+          yieldType !== 'NONE'
+            ? {
+                type: yieldType,
+                ratePct: parsedRate,
+                accruedYieldCents: editingAccount.yieldConfig?.accruedYieldCents || 0,
+                benchmarkAnnualPct: editingAccount.yieldConfig?.benchmarkAnnualPct || 10.75,
+              }
+            : undefined,
+      });
+      setEditingAccount(null);
+      resetForm();
+      setIsAddModalOpen(false);
+      return;
+    }
+
     const accountId = `acc_${Date.now()}`;
 
     const newAccount: FinancialAccount = {
@@ -215,6 +266,22 @@ export const ContasView: React.FC<ContasViewProps> = ({
       return;
     }
 
+    if (editingCard) {
+      onUpdateCreditCard({
+        ...editingCard,
+        name: cardName.trim(),
+        institution: linkedAcc.institution,
+        creditLimitCents: parseCurrencyToCents(cardLimitInput),
+        closingDay: clampDay(cardClosingDay, 25),
+        dueDay: clampDay(cardDueDay, 5),
+        linkedAccountId: linkedAcc.id,
+        currency: linkedAcc.currency || 'BRL',
+      });
+      setEditingCard(null);
+      setIsAddCardModalOpen(false);
+      return;
+    }
+
     const newCard: CreditCard = {
       id: `cc_${Date.now()}`,
       name: cardName.trim(),
@@ -232,19 +299,69 @@ export const ContasView: React.FC<ContasViewProps> = ({
   };
 
   const handleStartPayBill = (card: CreditCard) => {
-    const openBill = cardLiabilities.byCardId[card.id] ?? 0;
+    const breakdown = calculateCardStatementBreakdown(card, state.transactions);
+    const openBill = breakdown.currentBillCents;
+    setInstallmentCardId(null);
     setPayingCardId(card.id);
     setPayAmountInput(openBill > 0 ? (openBill / 100).toFixed(2).replace('.', ',') : '');
     setPayAccountId(card.linkedAccountId || defaultAccount?.id || bankAccounts[0]?.id || '');
     setPayDate(new Date().toISOString().slice(0, 10));
+    setPayBillingMonth(breakdown.referenceMonth);
   };
 
   const handleConfirmPayBill = (e: React.FormEvent, card: CreditCard) => {
     e.preventDefault();
     const amountCents = parseCurrencyToCents(payAmountInput);
     if (amountCents <= 0 || !payAccountId) return;
-    onPayCreditCardBill(card, amountCents, payAccountId, payDate);
+    onPayCreditCardBill(card, amountCents, payAccountId, payDate, payBillingMonth);
     setPayingCardId(null);
+  };
+
+  const handleStartInstallmentBill = (card: CreditCard) => {
+    const breakdown = calculateCardStatementBreakdown(card, state.transactions);
+    const openBill = breakdown.currentBillCents;
+    setPayingCardId(null);
+    setInstallmentCardId(card.id);
+    setInstBillAmountInput(openBill > 0 ? (openBill / 100).toFixed(2).replace('.', ',') : '');
+    setInstBillCount(6);
+    setInstBillInterestInput('');
+    setInstBillMonth(breakdown.referenceMonth);
+  };
+
+  const handleConfirmInstallmentBill = (e: React.FormEvent, card: CreditCard) => {
+    e.preventDefault();
+    const amountCents = parseCurrencyToCents(instBillAmountInput);
+    const rate = Math.max(0, parseFloat(instBillInterestInput.replace(',', '.')) || 0);
+    if (amountCents <= 0 || instBillCount < 2) return;
+    onInstallmentCardBill(card, amountCents, instBillCount, rate, instBillMonth);
+    setInstallmentCardId(null);
+  };
+
+  const openEditAccountModal = (acc: FinancialAccount) => {
+    setEditingAccount(acc);
+    setName(acc.name);
+    setInstitution(acc.institution);
+    setOwnership(acc.ownership);
+    setType(acc.type);
+    setInitialBalanceInput((acc.initialBalanceCents / 100).toFixed(2).replace('.', ','));
+    setYieldType(acc.yieldConfig?.type || 'NONE');
+    setYieldRateInput(String(acc.yieldConfig?.ratePct ?? 100));
+    setNotes(acc.notes || '');
+    setSetAsDefault(!!acc.isDefault);
+    setIncludeLinkedCard(false);
+    setFormError(null);
+    setIsAddModalOpen(true);
+  };
+
+  const openEditCardModal = (card: CreditCard) => {
+    setEditingCard(card);
+    setCardName(card.name);
+    setCardLinkedAccountId(card.linkedAccountId);
+    setCardLimitInput((card.creditLimitCents / 100).toFixed(2).replace('.', ','));
+    setCardClosingDay(String(card.closingDay));
+    setCardDueDay(String(card.dueDay));
+    setCardFormError(null);
+    setIsAddCardModalOpen(true);
   };
 
   return (
@@ -480,14 +597,24 @@ export const ContasView: React.FC<ContasViewProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRemoveId(account.id)}
-                        aria-label={`Remover conta ${account.name}`}
-                        className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditAccountModal(account)}
+                          aria-label={`Editar conta ${account.name}`}
+                          className="p-1.5 rounded-lg text-[#98989D] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveId(account.id)}
+                          aria-label={`Remover conta ${account.name}`}
+                          className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -627,12 +754,16 @@ export const ContasView: React.FC<ContasViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {state.creditCards.map((card) => {
               const linkedAcc = state.accounts.find((a) => a.id === card.linkedAccountId);
-              const openBillCents = cardLiabilities.byCardId[card.id] ?? 0;
+              const breakdown = calculateCardStatementBreakdown(card, state.transactions);
+              const openBillCents = breakdown.currentBillCents;
+              const futureInstallmentsCents = breakdown.futureInstallmentsCents;
+              const totalCardCents = breakdown.totalRemainingCents;
               const limitPct =
                 card.creditLimitCents > 0
-                  ? Math.min(100, Math.round((openBillCents / card.creditLimitCents) * 100))
+                  ? Math.min(100, Math.round((totalCardCents / card.creditLimitCents) * 100))
                   : 0;
               const isPaying = payingCardId === card.id;
+              const isInstallmenting = installmentCardId === card.id;
               const isConfirmingRemove = confirmRemoveCardId === card.id;
 
               return (
@@ -672,14 +803,24 @@ export const ContasView: React.FC<ContasViewProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRemoveCardId(card.id)}
-                        aria-label={`Remover cartão ${card.name}`}
-                        className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditCardModal(card)}
+                          aria-label={`Editar cartão ${card.name}`}
+                          className="p-1.5 rounded-lg text-[#98989D] hover:text-[#111111] dark:hover:text-[#F5F5F5] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveCardId(card.id)}
+                          aria-label={`Remover cartão ${card.name}`}
+                          className="p-1.5 rounded-lg text-[#98989D] hover:text-[#991B1B] dark:hover:text-[#F87171] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -687,7 +828,7 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   <div className="flex items-end justify-between gap-4">
                     <div>
                       <span className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] block">
-                        Fatura em Aberto (Passivo)
+                        Fatura Atual ({breakdown.referenceMonth})
                       </span>
                       <span
                         className={`text-2xl font-semibold font-mono tabular-nums mt-0.5 block ${
@@ -698,6 +839,11 @@ export const ContasView: React.FC<ContasViewProps> = ({
                       >
                         {formatCurrency(openBillCents)}
                       </span>
+                      {futureInstallmentsCents > 0 && (
+                        <span className="text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93] mt-0.5 block">
+                          + {formatCurrency(futureInstallmentsCents)} em faturas futuras
+                        </span>
+                      )}
                     </div>
 
                     <div className="text-right text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93] space-y-0.5">
@@ -779,6 +925,18 @@ export const ContasView: React.FC<ContasViewProps> = ({
                           ))}
                         </select>
                       </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                          Mês de Referência da Fatura
+                        </label>
+                        <input
+                          type="month"
+                          required
+                          value={payBillingMonth}
+                          onChange={(e) => setPayBillingMonth(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                        />
+                      </div>
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -795,22 +953,109 @@ export const ContasView: React.FC<ContasViewProps> = ({
                         </button>
                       </div>
                     </form>
-                  ) : (
-                    <div className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] flex items-center justify-between">
-                      <span className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
-                        {openBillCents > 0
-                          ? 'Quitação liquida passivo sem duplicar despesa'
-                          : 'Fatura zerada'}
-                      </span>
-                      {openBillCents > 0 && bankAccounts.length > 0 && (
+                  ) : isInstallmenting ? (
+                    <form
+                      onSubmit={(e) => handleConfirmInstallmentBill(e, card)}
+                      className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] space-y-2.5"
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                            Valor da Fatura (R$)
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={instBillAmountInput}
+                            onChange={(e) => setInstBillAmountInput(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                            Mês da Fatura
+                          </label>
+                          <input
+                            type="month"
+                            required
+                            value={instBillMonth}
+                            onChange={(e) => setInstBillMonth(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                            Parcelas (2x–24x)
+                          </label>
+                          <input
+                            type="number"
+                            min={2}
+                            max={24}
+                            required
+                            value={instBillCount}
+                            onChange={(e) =>
+                              setInstBillCount(Math.max(2, Math.min(24, parseInt(e.target.value, 10) || 2)))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                            Juros (% a.m.)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0,00"
+                            value={instBillInterestInput}
+                            onChange={(e) => setInstBillInterestInput(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => handleStartPayBill(card)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-[11px] font-semibold cursor-pointer"
+                          onClick={() => setInstallmentCardId(null)}
+                          className="flex-1 py-1.5 rounded-lg border border-[#E5E5E0] dark:border-[#222225] text-xs text-[#6E6E73] dark:text-[#8E8E93] cursor-pointer"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Pagar Fatura</span>
+                          Cancelar
                         </button>
+                        <button
+                          type="submit"
+                          className="flex-1 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                        >
+                          Parcelar Fatura
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                        {openBillCents > 0
+                          ? 'Quitação abate apenas a fatura do mês selecionado'
+                          : 'Fatura do mês zerada'}
+                      </span>
+                      {openBillCents > 0 && bankAccounts.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleStartInstallmentBill(card)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#E5E5E0] dark:border-[#27272A] text-[11px] font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F7F7F5] dark:hover:bg-[#18181B] cursor-pointer"
+                          >
+                            Parcelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartPayBill(card)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-[11px] font-semibold cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Pagar Fatura</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   )}
@@ -850,11 +1095,14 @@ export const ContasView: React.FC<ContasViewProps> = ({
           <div className="w-full max-w-lg bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
               <h2 className="font-editorial text-lg font-semibold text-[#111111] dark:text-[#F5F5F5]">
-                Nova Conta Bancária
+                {editingAccount ? 'Editar Conta Bancária' : 'Nova Conta Bancária'}
               </h2>
               <button
                 type="button"
-                onClick={() => setIsAddModalOpen(false)}
+                onClick={() => {
+                  setEditingAccount(null);
+                  setIsAddModalOpen(false);
+                }}
                 aria-label="Fechar modal"
                 className="p-1 text-[#6E6E73] hover:text-[#111111] dark:hover:text-white cursor-pointer"
               >
@@ -1125,7 +1373,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
+                  onClick={() => {
+                  setEditingAccount(null);
+                  setIsAddModalOpen(false);
+                }}
                   className="flex-1 py-2.5 rounded-lg bg-[#F0F0EC] dark:bg-[#18181B] text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-white text-xs font-medium cursor-pointer"
                 >
                   Cancelar
@@ -1150,11 +1401,14 @@ export const ContasView: React.FC<ContasViewProps> = ({
           <div className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
               <h2 className="font-editorial text-lg font-semibold text-[#111111] dark:text-[#F5F5F5]">
-                Associar Cartão de Crédito
+                {editingCard ? 'Editar Cartão de Crédito' : 'Associar Cartão de Crédito'}
               </h2>
               <button
                 type="button"
-                onClick={() => setIsAddCardModalOpen(false)}
+                onClick={() => {
+                  setEditingCard(null);
+                  setIsAddCardModalOpen(false);
+                }}
                 aria-label="Fechar modal"
                 className="p-1 text-[#6E6E73] hover:text-[#111111] dark:hover:text-white cursor-pointer"
               >
@@ -1273,7 +1527,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsAddCardModalOpen(false)}
+                  onClick={() => {
+                  setEditingCard(null);
+                  setIsAddCardModalOpen(false);
+                }}
                   className="flex-1 py-2.5 rounded-lg bg-[#F0F0EC] dark:bg-[#18181B] text-[#6E6E73] dark:text-[#8E8E93] text-xs font-medium cursor-pointer"
                 >
                   Cancelar

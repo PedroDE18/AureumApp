@@ -22,6 +22,7 @@ interface PlanningViewProps {
   onAddGoal: (goal: SavingsGoal) => void;
   onUpdateGoal: (goal: SavingsGoal) => void;
   onDeleteGoal: (goalId: string) => void;
+  onTransferToGoal?: (goalId: string, accountId: string, amountCents: number, dateIso: string) => void;
   onUpdateBudget?: (budget: Budget) => void;
 }
 
@@ -30,8 +31,14 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
   onAddGoal,
   onUpdateGoal,
   onDeleteGoal,
+  onTransferToGoal,
   onUpdateBudget,
 }) => {
+  const bankAccounts = state.accounts.filter((a) => a.type !== 'CREDIT_CARD');
+  const [transferGoalId, setTransferGoalId] = useState<string | null>(null);
+  const [transferAmountInput, setTransferAmountInput] = useState('');
+  const [transferAccountId, setTransferAccountId] = useState(bankAccounts[0]?.id || '');
+  const [transferDate, setTransferDate] = useState(() => new Date().toISOString().slice(0, 10));
   const todayIso = new Date().toISOString().slice(0, 10);
   const currentMonthPrefix = todayIso.slice(0, 7);
   const selicAnnualPct = state.investmentEngine?.selicAnnualPct ?? 14.25;
@@ -409,6 +416,83 @@ export const PlanningView: React.FC<PlanningViewProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {onTransferToGoal && bankAccounts.length > 0 && (
+                    transferGoalId === goal.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const amountCents = parseCurrencyToCents(transferAmountInput);
+                          const resolvedAccId = transferAccountId || bankAccounts[0]?.id || '';
+                          if (amountCents <= 0 || !resolvedAccId) return;
+                          onTransferToGoal(goal.id, resolvedAccId, amountCents, transferDate);
+                          setTransferGoalId(null);
+                          setTransferAmountInput('');
+                        }}
+                        className="pt-3 border-t border-[#E5E5E0] dark:border-[#222225] space-y-2"
+                      >
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            required
+                            placeholder="Valor (R$)"
+                            value={transferAmountInput}
+                            onChange={(e) => setTransferAmountInput(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono tabular-nums text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                          <input
+                            type="date"
+                            required
+                            value={transferDate}
+                            onChange={(e) => setTransferDate(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+                          />
+                        </div>
+                        <select
+                          aria-label="Conta de origem para aporte na meta"
+                          value={transferAccountId || bankAccounts[0]?.id || ''}
+                          onChange={(e) => setTransferAccountId(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] text-xs text-[#111111] dark:text-[#F5F5F5]"
+                        >
+                          {bankAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} ({acc.ownership})
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setTransferGoalId(null)}
+                            className="flex-1 py-1.5 rounded-lg border border-[#E5E5E0] dark:border-[#222225] text-xs text-[#6E6E73] cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="submit"
+                            className="flex-1 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                          >
+                            Confirmar Aporte
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="pt-2 border-t border-[#E5E5E0] dark:border-[#222225] flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTransferGoalId(goal.id);
+                            setTransferAmountInput('');
+                            setTransferAccountId(bankAccounts[0]?.id || '');
+                            setTransferDate(todayIso);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] text-[11px] font-semibold cursor-pointer"
+                        >
+                          + Transferir da Conta
+                        </button>
+                      </div>
+                    )
+                  )}
                 </div>
               );
             })}

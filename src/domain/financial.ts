@@ -650,29 +650,62 @@ export function calculatePortfolioAllocation(
   };
 }
 
+/**
+ * Determines which billing statement month (YYYY-MM) a card purchase belongs to.
+ * Purchases after the card's closingDay roll into the next month's statement.
+ */
+export function getStatementMonthForDate(dateIso: string, card: Pick<CreditCard, 'closingDay'>): string {
+  const [yStr, mStr, dStr] = dateIso.split('-');
+  let year = parseInt(yStr, 10);
+  let month = parseInt(mStr, 10);
+  const day = parseInt(dStr || '1', 10);
+  if (day > card.closingDay) {
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
 export function generateInstallmentSchedule(
   totalAmountCents: number,
   installmentCount: number,
   firstDate: string,
-  card: CreditCard
-): { installmentNumber: number; date: string; amountCents: number }[] {
-  const result: { installmentNumber: number; date: string; amountCents: number }[] = [];
-  const baseCents = Math.floor(totalAmountCents / installmentCount);
-  const remainder = totalAmountCents % installmentCount;
+  card: CreditCard,
+  monthlyInterestRatePct = 0
+): { installmentNumber: number; date: string; amountCents: number; billingMonth: string }[] {
+  const result: { installmentNumber: number; date: string; amountCents: number; billingMonth: string }[] = [];
 
-  const [yearStr, monthStr] = firstDate.split('-');
+  // Compute effective total using Tabela Price if interest rate > 0
+  let effectiveTotalCents = totalAmountCents;
+  if (monthlyInterestRatePct > 0 && installmentCount > 1) {
+    const i = monthlyInterestRatePct / 100;
+    const factor = Math.pow(1 + i, installmentCount);
+    const pmtCents = Math.round((totalAmountCents * (i * factor)) / (factor - 1));
+    effectiveTotalCents = pmtCents * installmentCount;
+  }
+
+  const baseCents = Math.floor(effectiveTotalCents / installmentCount);
+  const remainder = effectiveTotalCents % installmentCount;
+
+  const firstBillingMonth = getStatementMonthForDate(firstDate, card);
+  const [yearStr, monthStr] = firstBillingMonth.split('-');
   let currentYear = parseInt(yearStr, 10);
   let currentMonth = parseInt(monthStr, 10);
 
   for (let i = 1; i <= installmentCount; i++) {
     const amount = i === 1 ? baseCents + remainder : baseCents;
     const day = Math.min(card.dueDay, 28);
-    const dateFormatted = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const billingMonth = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+    const dateFormatted = `${billingMonth}-${String(day).padStart(2, '0')}`;
 
     result.push({
       installmentNumber: i,
       date: dateFormatted,
       amountCents: amount,
+      billingMonth,
     });
 
     currentMonth++;
@@ -683,6 +716,53 @@ export function generateInstallmentSchedule(
   }
 
   return result;
+}
+
+export interface CardStatementBreakdown {
+  referenceMonth: string;
+  currentBillCents: number;
+  futureInstallmentsCents: number;
+  totalRemainingCents: number;
+}
+
+/**
+ * Splits a credit card's transactions into the referenced statement month vs future statements.
+ * Payments carrying `billingMonth` strictly offset that statement month.
+ */
+export function calculateCardStatementBreakdown(
+  card: CreditCard,
+  transactions: Transaction[],
+  referenceMonth: string = new Date().toISOString().slice(0, 7)
+): CardStatementBreakdown {
+  let currentCharges = 0;
+  let currentPayments = 0;
+  let futureCharges = 0;
+  let futurePayments = 0;
+
+  for (const tx of transactions) {
+    if (tx.status === 'VOIDED') continue;
+    if (tx.creditCardId !== card.id) continue;
+
+    const txMonth = tx.billingMonth || (isCreditCardExpense(tx) ? getStatementMonthForDate(tx.date, card) : tx.date.slice(0, 7));
+
+    if (isCreditCardExpense(tx)) {
+      if (txMonth <= referenceMonth) currentCharges += tx.amountCents;
+      else futureCharges += tx.amountCents;
+    } else if (tx.type === 'CARD_PAYMENT' || (tx.type === 'REFUND' && tx.paymentMethod === 'CREDIT_CARD')) {
+      if (txMonth <= referenceMonth) currentPayments += tx.amountCents;
+      else futurePayments += tx.amountCents;
+    }
+  }
+
+  const currentBillCents = Math.max(0, currentCharges - currentPayments);
+  const futureInstallmentsCents = Math.max(0, futureCharges - futurePayments);
+
+  return {
+    referenceMonth,
+    currentBillCents,
+    futureInstallmentsCents,
+    totalRemainingCents: currentBillCents + futureInstallmentsCents,
+  };
 }
 
 export interface GoalYieldProjection {

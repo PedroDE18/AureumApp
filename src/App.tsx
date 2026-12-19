@@ -4,7 +4,9 @@ import { StorageService, AppState } from './services/storage';
 import { auth, googleProvider } from './services/firebase';
 import {
   createEncryptedVault,
+  decryptRemoteVault,
   fetchEncryptedVault,
+  mergeVaultStates,
   rotateVaultPassphrase,
   saveEncryptedVault,
   unlockEncryptedVault,
@@ -55,7 +57,11 @@ import {
   calcularProventoLiquido,
   OrdemSugerida,
 } from './domain/investmentEngine';
-import { formatCurrency, getDefaultAccount } from './domain/financial';
+import {
+  formatCurrency,
+  generateInstallmentSchedule,
+  getDefaultAccount,
+} from './domain/financial';
 
 const AUTO_LOCK_IDLE_MS = 30 * 60 * 1000; // 30 minutes of inactivity locks vault
 
@@ -170,12 +176,44 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // 2. Manual & Debounced Encrypted Cloud Save (Firestore Quota Efficient >= 1.2s debounce)
+  // 2. Manual & Debounced Encrypted Cloud Save with automatic conflict merge (phone <-> web)
   const flushEncryptedSave = useCallback(
     async (targetState: AppState, silent = true) => {
       if (!authUser || !vaultKey || !vaultMetaRef.current || isSavingRef.current) return;
       const serialized = JSON.stringify(targetState);
-      if (serialized === lastSavedJsonRef.current) return;
+      const hasLocalChanges = serialized !== lastSavedJsonRef.current;
+
+      // On manual sync with no local unsaved changes, actively pull from Firestore!
+      if (!hasLocalChanges) {
+        if (silent) return;
+        isSavingRef.current = true;
+        setVaultSyncStatus('SAVING');
+        setVaultSyncError(null);
+        try {
+          const remoteMeta = await fetchEncryptedVault(authUser.uid);
+          if (remoteMeta && remoteMeta.revision > vaultMetaRef.current.revision) {
+            const remoteState = await decryptRemoteVault(authUser, vaultKey, remoteMeta);
+            vaultMetaRef.current = remoteMeta;
+            setVaultMeta(remoteMeta);
+            lastSavedJsonRef.current = JSON.stringify(remoteState);
+            setState(remoteState);
+            setVaultSyncStatus('SYNCED');
+            showNotification(`Dados atualizados da nuvem (rev. ${remoteMeta.revision}).`);
+          } else {
+            setVaultSyncStatus('SYNCED');
+            showNotification('Cofre já está sincronizado com a nuvem.');
+          }
+        } catch (err: unknown) {
+          const msg =
+            err instanceof Error ? err.message : 'Falha ao verificar atualizações na nuvem.';
+          setVaultSyncStatus('ERROR');
+          setVaultSyncError(msg);
+          showNotification('Erro ao sincronizar com a nuvem.');
+        } finally {
+          isSavingRef.current = false;
+        }
+        return;
+      }
 
       isSavingRef.current = true;
       setVaultSyncStatus('SAVING');
@@ -193,15 +231,41 @@ export default function App() {
         lastSavedJsonRef.current = serialized;
         setVaultSyncStatus('SYNCED');
         if (!silent) {
-          showNotification('Cofre criptografado e salvo no Firebase.');
+          showNotification(`Cofre criptografado e salvo na nuvem (rev. ${updatedMeta.revision}).`);
         }
       } catch (err: unknown) {
+        // Attempt automatic non-destructive merge if another device bumped the revision
+        try {
+          const remoteMeta = await fetchEncryptedVault(authUser.uid);
+          if (remoteMeta && remoteMeta.revision > vaultMetaRef.current.revision) {
+            const remoteState = await decryptRemoteVault(authUser, vaultKey, remoteMeta);
+            const mergedState = mergeVaultStates(remoteState, targetState);
+            const mergedMeta = await saveEncryptedVault(
+              authUser,
+              vaultKey,
+              remoteMeta,
+              mergedState
+            );
+            vaultMetaRef.current = mergedMeta;
+            setVaultMeta(mergedMeta);
+            lastSavedJsonRef.current = JSON.stringify(mergedState);
+            setState(mergedState);
+            setVaultSyncStatus('SYNCED');
+            showNotification(
+              `Alterações mescladas com a nuvem sem perda de dados (rev. ${mergedMeta.revision}).`
+            );
+            return;
+          }
+        } catch {
+          // Fall through to report the original save error cleanly
+        }
+
         const msg =
           err instanceof Error ? err.message : 'Falha ao salvar cofre criptografado na nuvem.';
         setVaultSyncStatus('ERROR');
         setVaultSyncError(msg);
         if (!silent) {
-          showNotification('Erro ao salvar na nuvem. Verifique Cofre & Ajustes.');
+          showNotification(`Erro ao salvar na nuvem: ${msg}`);
         }
       } finally {
         isSavingRef.current = false;
@@ -527,12 +591,30 @@ export default function App() {
     showNotification('Cartão de crédito removido.');
   };
 
+  const handleUpdateAccount = (updated: FinancialAccount) => {
+    setState((prev) => ({
+      ...prev,
+      accounts: prev.accounts.map((a) => (a.id === updated.id ? updated : a)),
+    }));
+    showNotification(`Conta "${updated.name}" atualizada.`);
+  };
+
+  const handleUpdateCreditCard = (updated: CreditCard) => {
+    setState((prev) => ({
+      ...prev,
+      creditCards: prev.creditCards.map((c) => (c.id === updated.id ? updated : c)),
+    }));
+    showNotification(`Cartão "${updated.name}" atualizado.`);
+  };
+
   const handlePayCreditCardBill = (
     card: CreditCard,
     amountCents: number,
     payingAccountId: string,
-    dateIso: string
+    dateIso: string,
+    billingMonth?: string
   ) => {
+    const resolvedMonth = billingMonth || dateIso.slice(0, 7);
     const legacyCardAcc = state.accounts.find(
       (a) =>
         a.type === 'CREDIT_CARD' &&
@@ -546,7 +628,8 @@ export default function App() {
       amountCents,
       currency: card.currency || 'BRL',
       date: dateIso,
-      description: `Pagamento Fatura · ${card.name}`,
+      billingMonth: resolvedMonth,
+      description: `Pagamento Fatura ${resolvedMonth} · ${card.name}`,
       category: 'Pagamento de Fatura',
       accountId: payingAccountId,
       targetAccountId: legacyCardAcc?.id,
@@ -562,8 +645,122 @@ export default function App() {
     }));
 
     showNotification(
-      `Fatura de ${card.name} paga (${formatCurrency(amountCents)}). Passivo liquidado.`
+      `Fatura ${resolvedMonth} de ${card.name} paga (${formatCurrency(amountCents)}).`
     );
+  };
+
+  const handleInstallmentCardBill = (
+    card: CreditCard,
+    amountCents: number,
+    installmentCount: number,
+    monthlyInterestRatePct: number,
+    billingMonth: string
+  ) => {
+    const baseId = `tx_cc_instbill_${Date.now()}`;
+    const settlementDate = `${billingMonth}-${String(Math.min(card.dueDay, 28)).padStart(2, '0')}`;
+
+    // Advance first installment to the NEXT billing month
+    const [yStr, mStr] = billingMonth.split('-');
+    let nextYear = parseInt(yStr, 10);
+    let nextMonth = parseInt(mStr, 10) + 1;
+    if (nextMonth > 12) {
+      nextMonth = 1;
+      nextYear += 1;
+    }
+    const nextBillingStartDate = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`;
+
+    const settleTx: Transaction = {
+      id: `${baseId}_settle`,
+      type: 'CARD_PAYMENT',
+      amountCents,
+      currency: card.currency || 'BRL',
+      date: settlementDate,
+      billingMonth,
+      description: `Parcelamento Fatura ${billingMonth} · ${card.name} (${installmentCount}x)`,
+      category: 'Parcelamento de Fatura',
+      accountId: card.linkedAccountId,
+      creditCardId: card.id,
+      paymentMethod: 'TRANSFER',
+      merchantOrSource: card.institution,
+      status: 'POSTED',
+    };
+
+    const schedule = generateInstallmentSchedule(
+      amountCents,
+      installmentCount,
+      nextBillingStartDate,
+      card,
+      monthlyInterestRatePct
+    );
+
+    const installmentTxs: Transaction[] = schedule.map((item) => ({
+      id: `${baseId}_${item.installmentNumber}`,
+      type: 'CARD_PURCHASE',
+      amountCents: item.amountCents,
+      currency: card.currency || 'BRL',
+      date: item.date,
+      billingMonth: item.billingMonth,
+      interestRateMonthlyPct: monthlyInterestRatePct > 0 ? monthlyInterestRatePct : undefined,
+      description: `Parcelamento Fatura ${billingMonth} · ${card.name} (${item.installmentNumber}/${installmentCount})`,
+      category: 'Parcelamento de Fatura',
+      accountId: card.linkedAccountId,
+      creditCardId: card.id,
+      paymentMethod: 'CREDIT_CARD',
+      merchantOrSource: card.institution,
+      installmentId: baseId,
+      installmentNumber: item.installmentNumber,
+      totalInstallments: installmentCount,
+      status: 'POSTED',
+    }));
+
+    setState((prev) => ({
+      ...prev,
+      transactions: [...installmentTxs, settleTx, ...prev.transactions],
+    }));
+
+    const totalNew = schedule.reduce((acc, s) => acc + s.amountCents, 0);
+    showNotification(
+      `Fatura ${billingMonth} parcelada em ${installmentCount}x (total ${formatCurrency(totalNew)}).`
+    );
+  };
+
+  const handleTransferToGoal = (
+    goalId: string,
+    accountId: string,
+    amountCents: number,
+    dateIso: string
+  ) => {
+    const goal = state.goals.find((g) => g.id === goalId);
+    if (!goal || amountCents <= 0 || !accountId) return;
+
+    const tx: Transaction = {
+      id: `tx_goal_${Date.now()}`,
+      type: 'TRANSFER',
+      amountCents,
+      currency: 'BRL',
+      date: dateIso,
+      description: `Aporte na meta · ${goal.name}`,
+      category: 'Metas & Cofrinhos',
+      accountId,
+      paymentMethod: 'TRANSFER',
+      status: 'POSTED',
+    };
+
+    setState((prev) => ({
+      ...prev,
+      transactions: [tx, ...prev.transactions],
+      goals: prev.goals.map((g) =>
+        g.id === goalId
+          ? {
+              ...g,
+              currentCents: g.currentCents + amountCents,
+              lastUpdatedAt: new Date().toISOString(),
+            }
+          : g
+      ),
+    }));
+
+    showNotification(`Transferido ${formatCurrency(amountCents)} para "${goal.name}".`);
   };
 
   const handleAddCalendarEvent = (event: CalendarEvent) => {
@@ -1378,11 +1575,14 @@ export default function App() {
               state={state}
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
               onAddAccount={handleAddAccount}
+              onUpdateAccount={handleUpdateAccount}
               onRemoveAccount={handleRemoveAccount}
               onSetDefaultAccount={handleSetDefaultAccount}
               onAddCreditCard={handleAddCreditCard}
+              onUpdateCreditCard={handleUpdateCreditCard}
               onRemoveCreditCard={handleRemoveCreditCard}
               onPayCreditCardBill={handlePayCreditCardBill}
+              onInstallmentCardBill={handleInstallmentCardBill}
             />
           )}
 
@@ -1432,6 +1632,7 @@ export default function App() {
               onAddGoal={handleAddGoal}
               onUpdateGoal={handleUpdateGoal}
               onDeleteGoal={handleDeleteGoal}
+              onTransferToGoal={handleTransferToGoal}
               onUpdateBudget={handleUpdateBudget}
             />
           )}

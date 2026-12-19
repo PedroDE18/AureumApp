@@ -81,6 +81,8 @@ export interface Transaction {
   status: TransactionStatus;
   notes?: string;
   creditCardId?: string;
+  billingMonth?: string; // YYYY-MM statement month this purchase or payment belongs to
+  interestRateMonthlyPct?: number; // monthly interest rate (% a.m.) for installments
   installmentId?: string;
   installmentNumber?: number;
   totalInstallments?: number;

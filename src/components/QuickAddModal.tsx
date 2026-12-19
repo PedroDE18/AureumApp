@@ -21,6 +21,7 @@ import {
   formatCurrency,
   parseCurrencyToCents,
   generateInstallmentSchedule,
+  getStatementMonthForDate,
   getDefaultAccount,
   sortAccountsWithDefaultFirst,
 } from '../domain/financial';
@@ -74,6 +75,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
   // Credit card modality options (only shown when type === 'EXPENSE' && paymentMethod === 'CREDIT_CARD')
   const [installmentCount, setInstallmentCount] = useState(1);
+  const [hasInterest, setHasInterest] = useState(false);
+  const [interestRateInput, setInterestRateInput] = useState('');
   const [selectedCardId, setSelectedCardId] = useState('');
 
   // Professional / Medical Shift options
@@ -103,6 +106,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setPaymentMethod('PIX');
     setDate(new Date().toISOString().split('T')[0]);
     setInstallmentCount(1);
+    setHasInterest(false);
+    setInterestRateInput('');
     setSelectedCardId(linkedCard?.id || '');
     setIsMedicalShift(false);
     setDeductionsInput('');
@@ -110,16 +115,18 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setAiSuggestion(null);
   }, [isOpen, defaultAccount?.id, bankAccounts, state.creditCards]);
 
-  // Keep selected credit card synchronized when user switches account
+  // Keep selected credit card synchronized ONLY when user switches account (never override manual card choice!)
   useEffect(() => {
     if (!isOpen || state.creditCards.length === 0) return;
     const linked = state.creditCards.find((c) => c.linkedAccountId === accountId);
     if (linked) {
       setSelectedCardId(linked.id);
-    } else if (!state.creditCards.some((c) => c.id === selectedCardId)) {
-      setSelectedCardId(state.creditCards[0].id);
+    } else {
+      setSelectedCardId((prev) =>
+        state.creditCards.some((c) => c.id === prev) ? prev : state.creditCards[0].id
+      );
     }
-  }, [accountId, isOpen, state.creditCards, selectedCardId]);
+  }, [accountId, isOpen, state.creditCards]);
 
   if (!isOpen) return null;
 
@@ -180,6 +187,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     const resolvedType: TransactionType = type;
     const baseTxId = `tx_${Date.now()}`;
 
+    const effectiveMonthlyRate =
+      isCreditCardExpenseMode && installmentCount > 1 && hasInterest
+        ? Math.max(0, parseFloat(interestRateInput.replace(',', '.')) || 0)
+        : 0;
+
     const mainTx: Transaction = {
       id: baseTxId,
       type: resolvedType,
@@ -193,6 +205,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       paymentMethod: type === 'TRANSFER' ? 'TRANSFER' : paymentMethod,
       status: 'POSTED',
       creditCardId: isCreditCardExpenseMode ? chosenCard?.id : undefined,
+      billingMonth:
+        isCreditCardExpenseMode && chosenCard
+          ? getStatementMonthForDate(date, chosenCard)
+          : undefined,
+      interestRateMonthlyPct: effectiveMonthlyRate > 0 ? effectiveMonthlyRate : undefined,
     };
 
     const additionalPayload: {
@@ -214,16 +231,24 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         currency: 'BRL' as const,
         color: '#3F3F46',
       };
-      const schedule = generateInstallmentSchedule(amountCents, installmentCount, date, effectiveCard);
+      const schedule = generateInstallmentSchedule(
+        amountCents,
+        installmentCount,
+        date,
+        effectiveCard,
+        effectiveMonthlyRate
+      );
       const installmentTxs: Transaction[] = schedule.map((item) => ({
         ...mainTx,
         id: `tx_${Date.now()}_inst_${item.installmentNumber}`,
         date: item.date,
+        billingMonth: item.billingMonth,
         amountCents: item.amountCents,
         installmentId: baseTxId,
         installmentNumber: item.installmentNumber,
         totalInstallments: installmentCount,
-        description: `${mainTx.description} (${item.installmentNumber}/${installmentCount})`,
+        interestRateMonthlyPct: effectiveMonthlyRate > 0 ? effectiveMonthlyRate : undefined,
+        description: `${mainTx.description} (${item.installmentNumber}/${installmentCount}${effectiveMonthlyRate > 0 ? ` · ${effectiveMonthlyRate}% a.m.` : ''})`,
       }));
       additionalPayload.installments = installmentTxs;
     }
@@ -730,35 +755,115 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                     </p>
                   )}
 
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93]">
-                      Parcelamento:
-                    </span>
-                    <div className="flex gap-1.5">
-                      {[1, 2, 3, 6, 10, 12].map((num) => (
-                        <button
-                          key={num}
-                          type="button"
-                          onClick={() => setInstallmentCount(num)}
-                          className={`px-2 py-0.5 rounded text-xs font-mono font-medium transition-colors cursor-pointer ${
-                            installmentCount === num
-                              ? 'bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] font-semibold'
-                              : 'bg-white dark:bg-[#1C1C20] border border-[#E5E5E0] dark:border-[#27272A] text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-white'
-                          }`}
-                        >
-                          {num}x
-                        </button>
-                      ))}
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93]">
+                        Parcelas:
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[1, 2, 3, 4, 5, 6, 10, 12].map((num) => (
+                          <button
+                            key={num}
+                            type="button"
+                            onClick={() => setInstallmentCount(num)}
+                            className={`px-2 py-0.5 rounded text-xs font-mono font-medium transition-colors cursor-pointer ${
+                              installmentCount === num
+                                ? 'bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] font-semibold'
+                                : 'bg-white dark:bg-[#1C1C20] border border-[#E5E5E0] dark:border-[#27272A] text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-white'
+                            }`}
+                          >
+                            {num}x
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={48}
+                          aria-label="Número personalizado de parcelas"
+                          value={installmentCount}
+                          onChange={(e) => {
+                            const parsed = parseInt(e.target.value, 10);
+                            if (!isNaN(parsed)) {
+                              setInstallmentCount(Math.max(1, Math.min(48, parsed)));
+                            }
+                          }}
+                          className="w-14 px-2 py-0.5 rounded bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-xs font-mono text-center text-[#111111] dark:text-[#F5F5F5]"
+                        />
+                      </div>
                     </div>
+
+                    {installmentCount > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#E5E5E0] dark:border-[#222225]">
+                        <div className="inline-flex items-center rounded-md border border-[#E5E5E0] dark:border-[#27272A] overflow-hidden text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setHasInterest(false)}
+                            className={`px-2.5 py-1 cursor-pointer transition-colors ${
+                              !hasInterest
+                                ? 'bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] font-semibold'
+                                : 'bg-white dark:bg-[#18181B] text-[#6E6E73] dark:text-[#8E8E93]'
+                            }`}
+                          >
+                            Sem juros
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setHasInterest(true)}
+                            className={`px-2.5 py-1 cursor-pointer transition-colors ${
+                              hasInterest
+                                ? 'bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] font-semibold'
+                                : 'bg-white dark:bg-[#18181B] text-[#6E6E73] dark:text-[#8E8E93]'
+                            }`}
+                          >
+                            Com juros
+                          </button>
+                        </div>
+
+                        {hasInterest && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="2,99"
+                              aria-label="Taxa de juros mensal (% a.m.)"
+                              value={interestRateInput}
+                              onChange={(e) => setInterestRateInput(e.target.value)}
+                              className="w-16 px-2 py-1 rounded bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-xs font-mono text-right text-[#111111] dark:text-[#F5F5F5]"
+                            />
+                            <span className="text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93]">
+                              % a.m.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {installmentCount > 1 && amountInput && (() => {
+                      const baseCents = parseCurrencyToCents(amountInput);
+                      const rate = hasInterest
+                        ? Math.max(0, parseFloat(interestRateInput.replace(',', '.')) || 0)
+                        : 0;
+                      const previewCard = state.creditCards.find((c) => c.id === selectedCardId) || {
+                        id: 'preview',
+                        name: '',
+                        institution: '',
+                        creditLimitCents: 0,
+                        closingDay: 25,
+                        dueDay: 5,
+                        linkedAccountId: '',
+                        currency: 'BRL' as const,
+                        color: '',
+                      };
+                      const sched = generateInstallmentSchedule(baseCents, installmentCount, date, previewCard, rate);
+                      const totalWithInterest = sched.reduce((acc, s) => acc + s.amountCents, 0);
+                      return (
+                        <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] font-mono text-right">
+                          {installmentCount}x de {formatCurrency(sched[0]?.amountCents || 0)}
+                          {rate > 0 ? ` · Total: ${formatCurrency(totalWithInterest)} (${rate}% a.m.)` : ' sem juros'}
+                        </p>
+                      );
+                    })()}
                   </div>
-                  {installmentCount > 1 && amountInput && (
-                    <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] font-mono text-right">
-                      {installmentCount}x de aproximadamente{' '}
-                      {formatCurrency(
-                        Math.round(parseCurrencyToCents(amountInput) / installmentCount)
-                      )}
-                    </p>
-                  )}
                 </div>
               )}
 

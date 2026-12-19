@@ -162,6 +162,54 @@ export async function unlockEncryptedVault(
   return { key, vault, state: hydratedState };
 }
 
+export async function decryptRemoteVault(
+  user: User,
+  key: CryptoKey,
+  vault: EncryptedVaultDocument
+): Promise<AppState> {
+  const decrypted = await decryptVaultPayload<StoredVaultPayload>(
+    vault.ciphertextB64,
+    vault.ivB64,
+    vault.payloadChecksum,
+    key,
+    user.uid
+  );
+  if (!decrypted || decrypted.version !== 1 || !decrypted.state) {
+    throw new Error('Formato de cofre remoto inválido.');
+  }
+  return StorageService.hydrateState(decrypted.state);
+}
+
+function mergeById<T extends { id: string }>(remote: T[] = [], local: T[] = []): T[] {
+  const map = new Map<string, T>();
+  for (const item of remote) map.set(item.id, item);
+  for (const item of local) map.set(item.id, item);
+  return Array.from(map.values());
+}
+
+/**
+ * Non-destructive merge by entity ID so concurrent phone & web edits never lose records.
+ * Remote items absent locally are kept; local items absent remotely are kept;
+ * same-ID items prefer the local edit.
+ */
+export function mergeVaultStates(remote: AppState, local: AppState): AppState {
+  return StorageService.hydrateState({
+    ...remote,
+    ...local,
+    accounts: mergeById(remote.accounts, local.accounts),
+    creditCards: mergeById(remote.creditCards, local.creditCards),
+    transactions: mergeById(remote.transactions, local.transactions),
+    receivables: mergeById(remote.receivables, local.receivables),
+    calendarEvents: mergeById(remote.calendarEvents, local.calendarEvents),
+    budgets: mergeById(remote.budgets, local.budgets),
+    goals: mergeById(remote.goals, local.goals),
+    investments: mergeById(remote.investments, local.investments),
+    monthlyDividends: mergeById(remote.monthlyDividends, local.monthlyDividends),
+    investmentSales: mergeById(remote.investmentSales, local.investmentSales),
+    feedbackItems: mergeById(remote.feedbackItems, local.feedbackItems),
+  });
+}
+
 export async function saveEncryptedVault(
   user: User,
   key: CryptoKey,
