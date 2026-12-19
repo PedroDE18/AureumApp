@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   ArrowDownLeft,
@@ -7,14 +8,16 @@ import {
   Ban,
   Download,
   Plus,
+  Pencil,
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
 import { PaymentMethod, Transaction } from '../../types';
-import { formatCurrency, isCreditCardExpense } from '../../domain/financial';
+import { formatCurrency, isCreditCardExpense, parseCurrencyToCents } from '../../domain/financial';
 
 interface ActivityViewProps {
   state: AppState;
   onVoidTransaction: (id: string) => void;
+  onUpdateTransaction?: (tx: Transaction) => void;
   onOpenQuickAdd: () => void;
 }
 
@@ -38,6 +41,7 @@ const STATUS_LABELS: Record<Transaction['status'], string> = {
 export const ActivityView: React.FC<ActivityViewProps> = ({
   state,
   onVoidTransaction,
+  onUpdateTransaction,
   onOpenQuickAdd,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -45,6 +49,49 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
   const [selectedAccount, setSelectedAccount] = useState<string>('ALL');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
+  const [isEditingTx, setIsEditingTx] = useState(false);
+  const [editDesc, setEditDesc] = useState('');
+  const [editAmount, setEditAmount] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editAccountId, setEditAccountId] = useState('');
+  const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod>('PIX');
+  const [editCardId, setEditCardId] = useState('');
+  const [editBillingMonth, setEditBillingMonth] = useState('');
+
+  const openTxDetail = (tx: Transaction) => {
+    setSelectedTx(tx);
+    setIsEditingTx(false);
+    setEditDesc(tx.description);
+    setEditAmount((tx.amountCents / 100).toFixed(2).replace('.', ','));
+    setEditDate(tx.date);
+    setEditCategory(tx.category);
+    setEditAccountId(tx.accountId);
+    setEditPaymentMethod(tx.paymentMethod);
+    setEditCardId(tx.creditCardId || '');
+    setEditBillingMonth(tx.billingMonth || '');
+  };
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTx || !onUpdateTransaction) return;
+    const amountCents = parseCurrencyToCents(editAmount);
+    if (amountCents <= 0) return;
+    const updated: Transaction = {
+      ...selectedTx,
+      description: editDesc.trim() || selectedTx.description,
+      amountCents,
+      date: editDate || selectedTx.date,
+      category: editCategory.trim() || selectedTx.category,
+      accountId: editAccountId || selectedTx.accountId,
+      paymentMethod: editPaymentMethod,
+      creditCardId: editCardId || undefined,
+      billingMonth: editBillingMonth || undefined,
+    };
+    onUpdateTransaction(updated);
+    setSelectedTx(null);
+    setIsEditingTx(false);
+  };
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -273,7 +320,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
                 <button
                   key={tx.id}
                   type="button"
-                  onClick={() => setSelectedTx(tx)}
+                  onClick={() => openTxDetail(tx)}
                   className={`w-full text-left p-4 flex items-center justify-between gap-3 hover:bg-[#F7F7F5] dark:hover:bg-[#161618] transition-colors cursor-pointer ${
                     isVoided ? 'opacity-45 line-through' : ''
                   }`}
@@ -342,89 +389,237 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
         </div>
       </div>
 
-      {/* Transaction Detail & Void Modal */}
-      {selectedTx && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+      {/* Transaction Detail, Edit & Void Modal (Portal fixes viewport centering on scrolled pages) */}
+      {selectedTx && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => {
+            setSelectedTx(null);
+            setIsEditingTx(false);
+          }}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Detalhes do Lançamento"
-            className="w-full max-w-md bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
               <h3 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
-                Detalhes do Lançamento
+                {isEditingTx ? 'Editar Lançamento' : 'Detalhes do Lançamento'}
               </h3>
               <button
                 type="button"
-                onClick={() => setSelectedTx(null)}
+                onClick={() => {
+                  setSelectedTx(null);
+                  setIsEditingTx(false);
+                }}
                 className="text-[#6E6E73] hover:text-[#111111] dark:hover:text-white text-xs font-medium cursor-pointer"
               >
                 Fechar
               </button>
             </div>
 
-            <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">ID Único</span>
-                <span className="font-mono text-[#111111] dark:text-[#F5F5F5]">{selectedTx.id}</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Descrição</span>
-                <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
-                  {selectedTx.description}
-                </span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Valor</span>
-                <span className="font-bold font-mono text-[#111111] dark:text-[#F5F5F5] tabular-nums">
-                  {formatCurrency(selectedTx.amountCents)}
-                </span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Data</span>
-                <span className="font-mono text-[#111111] dark:text-[#F5F5F5]">
-                  {selectedTx.date.split('-').reverse().join('/')}
-                </span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Categoria</span>
-                <span className="text-[#111111] dark:text-[#F5F5F5]">{selectedTx.category}</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Forma de Pagamento</span>
-                <span className="text-[#111111] dark:text-[#F5F5F5]">
-                  {PAYMENT_LABELS[selectedTx.paymentMethod] || selectedTx.paymentMethod}
-                </span>
-              </div>
-              <div className="flex justify-between py-1.5">
-                <span className="text-[#6E6E73] dark:text-[#8E8E93]">Status</span>
-                <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
-                  {STATUS_LABELS[selectedTx.status] || selectedTx.status}
-                </span>
-              </div>
-            </div>
+            {isEditingTx ? (
+              <form onSubmit={handleSaveEdit} className="space-y-3 text-xs">
+                <div>
+                  <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Descrição</label>
+                  <input
+                    type="text"
+                    required
+                    value={editDesc}
+                    onChange={(e) => setEditDesc(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Valor (R$)</label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      required
+                      value={editAmount}
+                      onChange={(e) => setEditAmount(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] font-mono text-[#111111] dark:text-[#F5F5F5]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Data</label>
+                    <input
+                      type="date"
+                      required
+                      value={editDate}
+                      onChange={(e) => setEditDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] font-mono text-[#111111] dark:text-[#F5F5F5]"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Categoria</label>
+                    <input
+                      type="text"
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Pagamento</label>
+                    <select
+                      value={editPaymentMethod}
+                      onChange={(e) => setEditPaymentMethod(e.target.value as PaymentMethod)}
+                      className="w-full px-2.5 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                    >
+                      {Object.entries(PAYMENT_LABELS).map(([k, v]) => (
+                        <option key={k} value={k}>{v}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Conta</label>
+                    <select
+                      value={editAccountId}
+                      onChange={(e) => setEditAccountId(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                    >
+                      {state.accounts.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Cartão de Crédito</label>
+                    <select
+                      value={editCardId}
+                      onChange={(e) => setEditCardId(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                    >
+                      <option value="">Nenhum</option>
+                      {state.creditCards.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {(editPaymentMethod === 'CREDIT_CARD' || editCardId) && (
+                  <div>
+                    <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">Mês da Fatura (opcional)</label>
+                    <input
+                      type="month"
+                      value={editBillingMonth}
+                      onChange={(e) => setEditBillingMonth(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] font-mono text-[#111111] dark:text-[#F5F5F5]"
+                    />
+                  </div>
+                )}
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingTx(false)}
+                    className="flex-1 py-2 rounded-lg border border-[#E5E5E0] dark:border-[#27272A] text-xs text-[#6E6E73] cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                  >
+                    Salvar Alterações
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="space-y-2 text-xs">
+                  <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">ID Único</span>
+                    <span className="font-mono text-[#111111] dark:text-[#F5F5F5]">{selectedTx.id}</span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">Descrição</span>
+                    <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                      {selectedTx.description}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">Valor</span>
+                    <span className="font-bold font-mono text-[#111111] dark:text-[#F5F5F5] tabular-nums">
+                      {formatCurrency(selectedTx.amountCents)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">Data</span>
+                    <span className="font-mono text-[#111111] dark:text-[#F5F5F5]">
+                      {selectedTx.date.split('-').reverse().join('/')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">Categoria</span>
+                    <span className="text-[#111111] dark:text-[#F5F5F5]">{selectedTx.category}</span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">Forma de Pagamento</span>
+                    <span className="text-[#111111] dark:text-[#F5F5F5]">
+                      {PAYMENT_LABELS[selectedTx.paymentMethod] || selectedTx.paymentMethod}
+                    </span>
+                  </div>
+                  {selectedTx.creditCardId && (
+                    <div className="flex justify-between py-1.5 border-b border-[#E5E5E0] dark:border-[#222225]">
+                      <span className="text-[#6E6E73] dark:text-[#8E8E93]">Cartão</span>
+                      <span className="text-[#111111] dark:text-[#F5F5F5]">
+                        {state.creditCards.find((c) => c.id === selectedTx.creditCardId)?.name || selectedTx.creditCardId}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between py-1.5">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93]">Status</span>
+                    <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                      {STATUS_LABELS[selectedTx.status] || selectedTx.status}
+                    </span>
+                  </div>
+                </div>
 
-            {selectedTx.status !== 'VOIDED' && (
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onVoidTransaction(selectedTx.id);
-                    setSelectedTx(null);
-                  }}
-                  className="w-full py-2.5 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-[#2A1215] dark:hover:bg-[#3B181C] border border-[#DC2626]/35 text-[#991B1B] dark:text-[#FCA5A5] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                >
-                  <Ban className="w-4 h-4" />
-                  <span>Estornar Lançamento (Preservar Histórico)</span>
-                </button>
-                <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] text-center mt-1.5">
-                  O lançamento será marcado como estornado e excluído dos totais, preservando a auditoria.
-                </p>
-              </div>
+                <div className="space-y-2 pt-2">
+                  {onUpdateTransaction && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingTx(true)}
+                      className="w-full py-2.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] text-white dark:text-[#09090B] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Editar Lançamento</span>
+                    </button>
+                  )}
+
+                  {selectedTx.status !== 'VOIDED' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onVoidTransaction(selectedTx.id);
+                          setSelectedTx(null);
+                        }}
+                        className="w-full py-2.5 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-[#2A1215] dark:hover:bg-[#3B181C] border border-[#DC2626]/35 text-[#991B1B] dark:text-[#FCA5A5] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Ban className="w-4 h-4" />
+                        <span>Estornar Lançamento (Preservar Histórico)</span>
+                      </button>
+                      <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] text-center">
+                        O lançamento será marcado como estornado e excluído dos totais, preservando a auditoria.
+                      </p>
+                    </>
+                  )}
+                </div>
+              </>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

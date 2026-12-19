@@ -17,6 +17,8 @@ import {
   calculateCreditCardLiabilities,
   formatCurrency,
   getDefaultAccount,
+  getStatementMonthForDate,
+  isCreditCardExpense,
   parseCurrencyToCents,
   sortAccountsWithDefaultFirst,
 } from '../../domain/financial';
@@ -52,6 +54,7 @@ interface ContasViewProps {
     monthlyInterestRatePct: number,
     billingMonth: string
   ) => void;
+  onAssignUnassignedCardExpenses?: (targetCardId: string) => void;
 }
 
 export const ContasView: React.FC<ContasViewProps> = ({
@@ -66,7 +69,10 @@ export const ContasView: React.FC<ContasViewProps> = ({
   onRemoveCreditCard,
   onPayCreditCardBill,
   onInstallmentCardBill,
+  onAssignUnassignedCardExpenses,
 }) => {
+  const [expandedHistoryCardId, setExpandedHistoryCardId] = useState<string | null>(null);
+  const [assignTargetCardId, setAssignTargetCardId] = useState<string>('');
   const [filterOwnership, setFilterOwnership] = useState<'ALL' | AccountOwnership>('ALL');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isAddCardModalOpen, setIsAddCardModalOpen] = useState(false);
@@ -1059,6 +1065,79 @@ export const ContasView: React.FC<ContasViewProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Statement History Toggle & Breakdown */}
+                  {(() => {
+                    const cardTxs = state.transactions.filter(
+                      (t) => t.status !== 'VOIDED' && t.creditCardId === card.id
+                    );
+                    if (cardTxs.length === 0) return null;
+                    const monthMap = new Map<string, { charges: number; payments: number; count: number }>();
+                    for (const t of cardTxs) {
+                      const m =
+                        t.billingMonth ||
+                        (isCreditCardExpense(t) ? getStatementMonthForDate(t.date, card) : t.date.slice(0, 7));
+                      const cur = monthMap.get(m) || { charges: 0, payments: 0, count: 0 };
+                      if (isCreditCardExpense(t)) {
+                        cur.charges += t.amountCents;
+                        cur.count += 1;
+                      } else if (t.type === 'CARD_PAYMENT' || (t.type === 'REFUND' && t.paymentMethod === 'CREDIT_CARD')) {
+                        cur.payments += t.amountCents;
+                      }
+                      monthMap.set(m, cur);
+                    }
+                    const months = Array.from(monthMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+                    const isExpanded = expandedHistoryCardId === card.id;
+                    return (
+                      <div className="pt-2 border-t border-[#E5E5E0]/70 dark:border-[#222225]/70">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedHistoryCardId(isExpanded ? null : card.id)}
+                          className="text-[11px] font-medium text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#111111] dark:hover:text-[#F5F5F5] cursor-pointer"
+                        >
+                          {isExpanded ? 'Ocultar faturas' : `Ver histórico de faturas (${months.length})`}
+                        </button>
+                        {isExpanded && (
+                          <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                            {months.map(([ym, info]) => {
+                              const rem = Math.max(0, info.charges - info.payments);
+                              const isFuture = ym > breakdown.referenceMonth;
+                              const isPaid = rem === 0 && info.charges > 0;
+                              return (
+                                <div
+                                  key={ym}
+                                  className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225]"
+                                >
+                                  <div>
+                                    <span className="font-semibold text-[#111111] dark:text-[#F5F5F5]">{ym}</span>
+                                    <span className="ml-2 text-[#6E6E73] dark:text-[#8E8E93]">
+                                      {info.count} {info.count === 1 ? 'compra' : 'compras'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-[#111111] dark:text-[#F5F5F5] tabular-nums">
+                                      {formatCurrency(info.charges)}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                        isPaid
+                                          ? 'bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#166534] dark:text-[#4ADE80]'
+                                          : isFuture
+                                          ? 'bg-[#EBEBE6] dark:bg-[#27272A] text-[#6E6E73] dark:text-[#A1A1AA]'
+                                          : 'bg-[#FEF2F2] dark:bg-[#2A1215] text-[#991B1B] dark:text-[#FCA5A5]'
+                                      }`}
+                                    >
+                                      {isPaid ? 'Paga' : isFuture ? 'Futura' : `Aberta ${formatCurrency(rem)}`}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -1078,9 +1157,34 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   </span>
                 </p>
                 <p className="text-[#6E6E73] dark:text-[#A1A1AA] mt-0.5">
-                  Este valor já está contabilizado nos seus Passivos consolidados. Cadastre um
-                  cartão acima para acompanhar fechamento e vencimento nos próximos lançamentos.
+                  Este valor já está contabilizado nos seus Passivos consolidados. Vincule esses
+                  lançamentos a um cartão abaixo ou edite individualmente no Extrato.
                 </p>
+                {onAssignUnassignedCardExpenses && state.creditCards.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                    <select
+                      aria-label="Selecionar cartão para vincular gastos sem cartão"
+                      value={assignTargetCardId || state.creditCards[0]?.id || ''}
+                      onChange={(e) => setAssignTargetCardId(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-xs text-[#111111] dark:text-[#F5F5F5]"
+                    >
+                      {state.creditCards.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({state.accounts.find((a) => a.id === c.linkedAccountId)?.name || c.institution})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAssignUnassignedCardExpenses(assignTargetCardId || state.creditCards[0]?.id || '')
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-[#111111] dark:bg-[#F5F5F5] text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                    >
+                      Vincular gastos da mesma conta
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

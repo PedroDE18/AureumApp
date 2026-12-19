@@ -489,6 +489,47 @@ export default function App() {
     showNotification('Lançamento estornado (histórico preservado).');
   };
 
+  const handleUpdateTransaction = (updated: Transaction) => {
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => (t.id === updated.id ? updated : t)),
+    }));
+    showNotification(`Lançamento "${updated.description}" atualizado.`);
+  };
+
+  const handleAssignUnassignedCardExpenses = (targetCardId: string) => {
+    const targetCard = state.creditCards.find((c) => c.id === targetCardId);
+    if (!targetCard) return;
+
+    let count = 0;
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) => {
+        const isCardExp =
+          t.status !== 'VOIDED' &&
+          !t.creditCardId &&
+          (t.type === 'CARD_PURCHASE' || (t.type === 'EXPENSE' && t.paymentMethod === 'CREDIT_CARD'));
+        if (!isCardExp) return t;
+        // Prefer matching account when the unassigned tx is already linked to a specific account
+        if (t.accountId && targetCard.linkedAccountId && t.accountId !== targetCard.linkedAccountId) {
+          return t;
+        }
+        count += 1;
+        return {
+          ...t,
+          creditCardId: targetCard.id,
+          accountId: targetCard.linkedAccountId || t.accountId,
+        };
+      }),
+    }));
+
+    showNotification(
+      count > 0
+        ? `${count} lançamentos vinculados ao cartão "${targetCard.name}".`
+        : `Nenhum lançamento sem cartão corresponde à conta vinculada a "${targetCard.name}".`
+    );
+  };
+
   const handleResolvePendency = (
     transactionId: string,
     updates: {
@@ -1583,6 +1624,7 @@ export default function App() {
               onRemoveCreditCard={handleRemoveCreditCard}
               onPayCreditCardBill={handlePayCreditCardBill}
               onInstallmentCardBill={handleInstallmentCardBill}
+              onAssignUnassignedCardExpenses={handleAssignUnassignedCardExpenses}
             />
           )}
 
@@ -1594,6 +1636,7 @@ export default function App() {
             <ActivityView
               state={state}
               onVoidTransaction={handleVoidTransaction}
+              onUpdateTransaction={handleUpdateTransaction}
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
             />
           )}

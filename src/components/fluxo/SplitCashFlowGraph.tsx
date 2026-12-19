@@ -60,8 +60,8 @@ const COL4_X = 898; // Expenses
 const COL4_W = 216;
 
 const NODE_GAP = 10;
-const MIN_NODE_H = 16;
-const MIN_ACCOUNT_H = 44;
+const MIN_NODE_H = 30;
+const MIN_ACCOUNT_H = 46;
 
 function buildRibbon(
   x1: number,
@@ -433,13 +433,21 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
     pjLayout.accountBoxes.forEach((b) => accountBoxById.set(b.id, b));
     pfLayout.accountBoxes.forEach((b) => accountBoxById.set(b.id, b));
 
-    // Anchor Investments vertically beneath the primary PF investing account (or center of Column 2)
+    // Anchor Investments vertically beneath the Itaú PF account (or bottom-most PF account) so arrows never cross other accounts
+    const itauPfBox = pfLayout.accountBoxes.find((b) => /ita[uú]/i.test(b.label));
     const primaryPfBox =
+      itauPfBox ||
       accountBoxById.get(data.investments.primaryPfAccountNodeId) ||
       pfLayout.accountBoxes[pfLayout.accountBoxes.length - 1];
+    const bottomPfBox = pfLayout.accountBoxes[pfLayout.accountBoxes.length - 1];
     const col2CenterX = COL2_X + COL2_W / 2;
     const invAnchorX = primaryPfBox ? primaryPfBox.x + primaryPfBox.w / 2 : col2CenterX;
-    const invAnchorTopY = primaryPfBox
+    // If another account sits below the primary PF box, start the vertical drop right below the PF lane to avoid crossing it
+    const crossesAnotherAccount =
+      primaryPfBox && bottomPfBox && primaryPfBox.id !== bottomPfBox.id && bottomPfBox.y > primaryPfBox.y;
+    const invAnchorTopY = crossesAnotherAccount
+      ? pfLaneY + pfBoxH - 4
+      : primaryPfBox
       ? primaryPfBox.y + primaryPfBox.h
       : pfLaneY + pfBoxH - 20;
 
