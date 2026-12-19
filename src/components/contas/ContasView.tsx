@@ -1178,6 +1178,33 @@ export const ContasView: React.FC<ContasViewProps> = ({
 
                                   {isEditingSt && (
                                     <div className="pt-1.5 border-t border-[#E5E5E0] dark:border-[#222225] space-y-1.5 text-[11px]">
+                                      {(() => {
+                                        const stTxs = cardTxs
+                                          .filter((t) => {
+                                            const m =
+                                              t.billingMonth ||
+                                              (isCreditCardExpense(t)
+                                                ? getStatementMonthForDate(t.date, card)
+                                                : t.date.slice(0, 7));
+                                            return m === ym && isCreditCardExpense(t);
+                                          })
+                                          .sort((a, b) => a.date.localeCompare(b.date));
+                                        if (stTxs.length === 0) return null;
+                                        return (
+                                          <div className="max-h-32 overflow-y-auto space-y-1 pb-1.5 border-b border-[#E5E5E0]/70 dark:border-[#222225]/70">
+                                            {stTxs.map((t) => (
+                                              <div key={t.id} className="flex items-center justify-between text-[10px] font-mono text-[#6E6E73] dark:text-[#A1A1AA]">
+                                                <span className="truncate pr-2">
+                                                  {t.date.slice(5).split('-').reverse().join('/')} · {t.description}
+                                                </span>
+                                                <span className="shrink-0 tabular-nums text-[#111111] dark:text-[#F5F5F5]">
+                                                  {formatCurrency(t.amountCents)}
+                                                </span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        );
+                                      })()}
                                       <div className="flex flex-wrap gap-1">
                                         {(['OPEN', 'CLOSED', 'PAID', 'INSTALLMENT'] as const).map((st) => (
                                           <button
