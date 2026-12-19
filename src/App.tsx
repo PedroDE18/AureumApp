@@ -698,9 +698,8 @@ export default function App() {
     billingMonth: string
   ) => {
     const baseId = `tx_cc_instbill_${Date.now()}`;
-    const settlementDate = `${billingMonth}-${String(Math.min(card.dueDay, 28)).padStart(2, '0')}`;
 
-    // Advance first installment to the NEXT billing month
+    // Advance first installment explicitly to the NEXT billing month (billingMonth + 1)
     const [yStr, mStr] = billingMonth.split('-');
     let nextYear = parseInt(yStr, 10);
     let nextMonth = parseInt(mStr, 10) + 1;
@@ -708,30 +707,16 @@ export default function App() {
       nextMonth = 1;
       nextYear += 1;
     }
-    const nextBillingStartDate = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`;
-
-    const settleTx: Transaction = {
-      id: `${baseId}_settle`,
-      type: 'CARD_PAYMENT',
-      amountCents,
-      currency: card.currency || 'BRL',
-      date: settlementDate,
-      billingMonth,
-      description: `Parcelamento Fatura ${billingMonth} · ${card.name} (${installmentCount}x)`,
-      category: 'Parcelamento de Fatura',
-      accountId: card.linkedAccountId,
-      creditCardId: card.id,
-      paymentMethod: 'TRANSFER',
-      merchantOrSource: card.institution,
-      status: 'POSTED',
-    };
+    const nextBillingMonth = `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
+    const nextBillingStartDate = `${nextBillingMonth}-01`;
 
     const schedule = generateInstallmentSchedule(
       amountCents,
       installmentCount,
       nextBillingStartDate,
       card,
-      monthlyInterestRatePct
+      monthlyInterestRatePct,
+      nextBillingMonth
     );
 
     const installmentTxs: Transaction[] = schedule.map((item) => ({
@@ -754,14 +739,31 @@ export default function App() {
       status: 'POSTED',
     }));
 
+    const totalNew = schedule.reduce((acc, s) => acc + s.amountCents, 0);
+    const installmentNote = `Parcelada em ${installmentCount}x de ${formatCurrency(schedule[0]?.amountCents || 0)}${monthlyInterestRatePct > 0 ? ` (${monthlyInterestRatePct}% a.m.)` : ''} · Total ${formatCurrency(totalNew)}`;
+
+    // Mark original statement as INSTALLMENT WITHOUT debiting checking account cash!
     setState((prev) => ({
       ...prev,
-      transactions: [...installmentTxs, settleTx, ...prev.transactions],
+      transactions: [...installmentTxs, ...prev.transactions],
+      creditCards: prev.creditCards.map((c) =>
+        c.id === card.id
+          ? {
+              ...c,
+              statementStatuses: {
+                ...(c.statementStatuses || {}),
+                [billingMonth]: {
+                  status: 'INSTALLMENT',
+                  note: installmentNote,
+                },
+              },
+            }
+          : c
+      ),
     }));
 
-    const totalNew = schedule.reduce((acc, s) => acc + s.amountCents, 0);
     showNotification(
-      `Fatura ${billingMonth} parcelada em ${installmentCount}x (total ${formatCurrency(totalNew)}).`
+      `Fatura ${billingMonth} marcada como parcelada em ${installmentCount}x (lançada a partir de ${nextBillingMonth}, sem debitar da conta).`
     );
   };
 

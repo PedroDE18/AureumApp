@@ -651,20 +651,28 @@ export function calculatePortfolioAllocation(
 }
 
 /**
- * Determines which billing statement month (YYYY-MM) a card purchase belongs to.
- * Purchases after the card's closingDay roll into the next month's statement.
+ * Determines which billing statement month (YYYY-MM, named by its due month) a card purchase belongs to.
+ * Example (Itaú closes day 27, due day 5 of the NEXT month):
+ * - Sep 15 -> closes Sep 27 -> due Oct 5 -> "2026-10"
+ * - Sep 28 -> closes Oct 27 -> due Nov 5 -> "2026-11"
  */
-export function getStatementMonthForDate(dateIso: string, card: Pick<CreditCard, 'closingDay'>): string {
+export function getStatementMonthForDate(
+  dateIso: string,
+  card: Pick<CreditCard, 'closingDay'> & Partial<Pick<CreditCard, 'dueDay'>>
+): string {
   const [yStr, mStr, dStr] = dateIso.split('-');
   let year = parseInt(yStr, 10);
   let month = parseInt(mStr, 10);
   const day = parseInt(dStr || '1', 10);
-  if (day > card.closingDay) {
-    month += 1;
-    if (month > 12) {
-      month = 1;
-      year += 1;
-    }
+  let offset = day > card.closingDay ? 1 : 0;
+  // When dueDay < closingDay (e.g., closes 27, due 5), the due date is in the month after closing
+  if (card.dueDay !== undefined && card.dueDay < card.closingDay) {
+    offset += 1;
+  }
+  month += offset;
+  while (month > 12) {
+    month -= 12;
+    year += 1;
   }
   return `${year}-${String(month).padStart(2, '0')}`;
 }
@@ -674,7 +682,8 @@ export function generateInstallmentSchedule(
   installmentCount: number,
   firstDate: string,
   card: CreditCard,
-  monthlyInterestRatePct = 0
+  monthlyInterestRatePct = 0,
+  overrideFirstBillingMonth?: string
 ): { installmentNumber: number; date: string; amountCents: number; billingMonth: string }[] {
   const result: { installmentNumber: number; date: string; amountCents: number; billingMonth: string }[] = [];
 
@@ -690,7 +699,7 @@ export function generateInstallmentSchedule(
   const baseCents = Math.floor(effectiveTotalCents / installmentCount);
   const remainder = effectiveTotalCents % installmentCount;
 
-  const firstBillingMonth = getStatementMonthForDate(firstDate, card);
+  const firstBillingMonth = overrideFirstBillingMonth || getStatementMonthForDate(firstDate, card);
   const [yearStr, monthStr] = firstBillingMonth.split('-');
   let currentYear = parseInt(yearStr, 10);
   let currentMonth = parseInt(monthStr, 10);

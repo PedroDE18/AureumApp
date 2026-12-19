@@ -636,22 +636,6 @@ export const ContasView: React.FC<ContasViewProps> = ({
                   <div className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#111111] dark:text-[#F5F5F5] font-mono tabular-nums mt-1">
                     {formatCurrency(currentBalanceCents)}
                   </div>
-                  {(() => {
-                    const cardPayTotal = state.transactions
-                      .filter(
-                        (t) =>
-                          t.status !== 'VOIDED' &&
-                          t.type === 'CARD_PAYMENT' &&
-                          t.accountId === account.id
-                      )
-                      .reduce((sum, t) => sum + t.amountCents, 0);
-                    if (cardPayTotal === 0) return null;
-                    return (
-                      <span className="text-[11px] font-mono text-[#6E6E73] dark:text-[#8E8E93] block mt-1">
-                        Inclui {formatCurrency(cardPayTotal)} em pagamentos de fatura registrados
-                      </span>
-                    );
-                  })()}
                 </div>
 
                 {/* Associated Credit Cards Preview */}
