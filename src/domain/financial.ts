@@ -742,7 +742,7 @@ export interface CardStatementBreakdown {
 export function calculateCardStatementBreakdown(
   card: CreditCard,
   transactions: Transaction[],
-  referenceMonth: string = new Date().toISOString().slice(0, 7)
+  referenceMonth: string = getStatementMonthForDate(new Date().toISOString().slice(0, 10), card)
 ): CardStatementBreakdown {
   const byMonth = new Map<string, { charges: number; payments: number; installmentBillCharges: number }>();
 
