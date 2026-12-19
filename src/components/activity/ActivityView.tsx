@@ -7,17 +7,20 @@ import {
   ArrowRightLeft,
   Ban,
   Download,
+  Upload,
   Plus,
   Pencil,
 } from 'lucide-react';
 import { AppState } from '../../services/storage';
 import { PaymentMethod, Transaction } from '../../types';
 import { formatCurrency, isCreditCardExpense, parseCurrencyToCents } from '../../domain/financial';
+import { parseStatementCsv } from '../../services/statementCsvParser';
 
 interface ActivityViewProps {
   state: AppState;
   onVoidTransaction: (id: string) => void;
   onUpdateTransaction?: (tx: Transaction) => void;
+  onBulkImportTransactions?: (txs: Transaction[]) => void;
   onOpenQuickAdd: () => void;
 }
 
@@ -42,6 +45,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
   state,
   onVoidTransaction,
   onUpdateTransaction,
+  onBulkImportTransactions,
   onOpenQuickAdd,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -50,6 +54,19 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [isEditingTx, setIsEditingTx] = useState(false);
+
+  // CSV Statement Import modal state
+  const defaultNubankCard = state.creditCards.find((c) => /nubank/i.test(`${c.name} ${c.institution}`));
+  const defaultItauCard =
+    state.creditCards.find(
+      (c) => /ita[uú]/i.test(`${c.name} ${c.institution}`) && !/personalit|black/i.test(c.name)
+    ) || state.creditCards.find((c) => /ita[uú]/i.test(`${c.name} ${c.institution}`));
+
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  const [importCsvText, setImportCsvText] = useState('');
+  const [importNubankCardId, setImportNubankCardId] = useState(defaultNubankCard?.id || '');
+  const [importItauCardId, setImportItauCardId] = useState(defaultItauCard?.id || '');
+  const [importIncludePayments, setImportIncludePayments] = useState(false);
   const [editDesc, setEditDesc] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editDate, setEditDate] = useState('');
@@ -192,6 +209,20 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {onBulkImportTransactions && state.creditCards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setImportNubankCardId(defaultNubankCard?.id || state.creditCards[0]?.id || '');
+                setImportItauCardId(defaultItauCard?.id || state.creditCards[0]?.id || '');
+                setIsImportOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] text-xs font-medium text-[#111111] dark:text-[#F5F5F5] hover:bg-[#F0F0EC] dark:hover:bg-[#18181B] transition-colors cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Importar CSV</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCSV}
@@ -618,6 +649,117 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
                 </div>
               </>
             )}
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* CSV Statement Import Modal (Nubank + Itaú, categorized as "Outros") */}
+      {isImportOpen && onBulkImportTransactions && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setIsImportOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Importar CSV de Faturas"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#0F0F10] border border-[#E5E5E0] dark:border-[#222225] rounded-xl p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E0] dark:border-[#222225]">
+              <h3 className="font-editorial text-base font-semibold text-[#111111] dark:text-[#F5F5F5]">
+                Importar CSV de Faturas (Nubank & Itaú)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsImportOpen(false)}
+                className="text-[#6E6E73] hover:text-[#111111] dark:hover:text-white text-xs font-medium cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+              Cole um ou mais blocos CSV do Nubank (<code className="font-mono">date,title,amount</code>) e/ou Itaú (<code className="font-mono">,Data,Lançamento,...</code>). Todos os gastos entram como <strong>Outros</strong> e duplicatas são ignoradas automaticamente.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <div>
+                <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  Cartão Nubank
+                </label>
+                <select
+                  value={importNubankCardId}
+                  onChange={(e) => setImportNubankCardId(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                >
+                  {state.creditCards.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#6E6E73] dark:text-[#8E8E93] mb-1">
+                  Cartão Itaú (não Personalité)
+                </label>
+                <select
+                  value={importItauCardId}
+                  onChange={(e) => setImportItauCardId(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-[#111111] dark:text-[#F5F5F5]"
+                >
+                  {state.creditCards.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <textarea
+              rows={7}
+              value={importCsvText}
+              onChange={(e) => setImportCsvText(e.target.value)}
+              placeholder="Cole aqui o conteúdo CSV das faturas..."
+              className="w-full px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#27272A] text-xs font-mono text-[#111111] dark:text-[#F5F5F5]"
+            />
+
+            <label className="flex items-center gap-2 text-xs text-[#6E6E73] dark:text-[#8E8E93] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={importIncludePayments}
+                onChange={(e) => setImportIncludePayments(e.target.checked)}
+                className="accent-[#111111] dark:accent-[#F5F5F5]"
+              />
+              <span>Incluir linhas de &ldquo;Pagamento recebido&rdquo; / &ldquo;Débito automático&rdquo;</span>
+            </label>
+
+            {importCsvText.trim() && (() => {
+              const preview = parseStatementCsv(importCsvText, {
+                nubankCard: state.creditCards.find((c) => c.id === importNubankCardId),
+                itauCard: state.creditCards.find((c) => c.id === importItauCardId),
+                fallbackCard: state.creditCards[0],
+                includePayments: importIncludePayments,
+              });
+              return (
+                <div className="space-y-3">
+                  <div className="text-[11px] font-mono px-3 py-2 rounded-lg bg-[#F7F7F5] dark:bg-[#141416] border border-[#E5E5E0] dark:border-[#222225] text-[#111111] dark:text-[#F5F5F5]">
+                    {preview.transactions.length} lançamentos prontos · {preview.skippedPayments} pagamentos ignorados
+                  </div>
+                  <button
+                    type="button"
+                    disabled={preview.transactions.length === 0}
+                    onClick={() => {
+                      onBulkImportTransactions(preview.transactions);
+                      setImportCsvText('');
+                      setIsImportOpen(false);
+                    }}
+                    className="w-full py-2.5 rounded-lg bg-[#111111] hover:bg-[#2A2A2D] dark:bg-[#F5F5F5] dark:hover:bg-[#DCDCE0] disabled:opacity-40 text-white dark:text-[#09090B] text-xs font-semibold cursor-pointer"
+                  >
+                    Importar {preview.transactions.length} Lançamentos como &ldquo;Outros&rdquo;
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>,
         document.body

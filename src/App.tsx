@@ -498,6 +498,40 @@ export default function App() {
     showNotification(`Lançamento "${updated.description}" atualizado.`);
   };
 
+  const handleBulkImportTransactions = (incoming: Transaction[]) => {
+    if (incoming.length === 0) return;
+    let added = 0;
+    let skipped = 0;
+    setState((prev) => {
+      const existingKeys = new Set(
+        prev.transactions
+          .filter((t) => t.status !== 'VOIDED')
+          .map((t) => `${t.date}|${t.description.toLowerCase().trim()}|${t.amountCents}|${t.creditCardId || ''}`)
+      );
+      const uniqueNew: Transaction[] = [];
+      for (const tx of incoming) {
+        const key = `${tx.date}|${tx.description.toLowerCase().trim()}|${tx.amountCents}|${tx.creditCardId || ''}`;
+        if (existingKeys.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        existingKeys.add(key);
+        uniqueNew.push(tx);
+      }
+      added = uniqueNew.length;
+      if (added === 0) return prev;
+      return {
+        ...prev,
+        transactions: [...uniqueNew, ...prev.transactions],
+      };
+    });
+    showNotification(
+      added > 0
+        ? `${added} lançamentos importados${skipped > 0 ? ` (${skipped} duplicados ignorados)` : ''}.`
+        : `Nenhum lançamento novo (${skipped} já existiam).`
+    );
+  };
+
   const handleAssignUnassignedCardExpenses = (targetCardId: string) => {
     const targetCard = state.creditCards.find((c) => c.id === targetCardId);
     if (!targetCard) return;
@@ -1647,6 +1681,7 @@ export default function App() {
               state={state}
               onVoidTransaction={handleVoidTransaction}
               onUpdateTransaction={handleUpdateTransaction}
+              onBulkImportTransactions={handleBulkImportTransactions}
               onOpenQuickAdd={() => setIsQuickAddOpen(true)}
             />
           )}
