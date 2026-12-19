@@ -1160,6 +1160,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         initialTab={opModalTab}
         initialTicker={opModalTicker}
         investments={state.investments}
+        accounts={state.accounts}
         onClose={() => setOpModalOpen(false)}
         onSubmit={onRecordOperation}
       />

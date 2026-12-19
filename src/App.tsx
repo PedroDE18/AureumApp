@@ -1400,6 +1400,8 @@ export default function App() {
     const now = new Date().toISOString();
     const ym = payload.date.slice(0, 7);
     const defaultPfAccount =
+      (payload.accountId && state.accounts.find((a) => a.id === payload.accountId)) ||
+      state.accounts.find((a) => a.ownership === 'PF' && a.type !== 'CREDIT_CARD' && /ita[uú]/i.test(`${a.name} ${a.institution}`)) ||
       state.accounts.find((a) => a.ownership === 'PF' && a.type !== 'CREDIT_CARD') ||
       state.accounts[0];
 
@@ -1590,6 +1592,7 @@ export default function App() {
     if (ordens.length === 0) return;
     const now = new Date().toISOString();
     const defaultPfAccount =
+      state.accounts.find((a) => a.ownership === 'PF' && a.type !== 'CREDIT_CARD' && /ita[uú]/i.test(`${a.name} ${a.institution}`)) ||
       state.accounts.find((a) => a.ownership === 'PF' && a.type !== 'CREDIT_CARD') ||
       state.accounts[0];
 

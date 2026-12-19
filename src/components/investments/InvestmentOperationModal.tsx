@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
-import { FixedPortfolioTicker, InvestmentAsset } from '../../types';
+import { FinancialAccount, FixedPortfolioTicker, InvestmentAsset } from '../../types';
 import {
   FIXED_UNIVERSE,
   calcularProventoLiquido,
@@ -17,6 +17,7 @@ export interface OperationSubmitPayload {
   quantity: number;
   unitPriceCents: number;
   totalCents: number;
+  accountId?: string;
   directToFunnel?: boolean; // For SELL
   grossPerShareCents?: number; // For DIVIDEND
   notes?: string;
@@ -27,6 +28,7 @@ interface InvestmentOperationModalProps {
   initialTab?: OperationModalTab;
   initialTicker?: FixedPortfolioTicker;
   investments: InvestmentAsset[];
+  accounts?: FinancialAccount[];
   onClose: () => void;
   onSubmit: (payload: OperationSubmitPayload) => void;
 }
@@ -39,9 +41,17 @@ export const InvestmentOperationModal: React.FC<InvestmentOperationModalProps> =
   initialTab = 'BUY',
   initialTicker,
   investments,
+  accounts = [],
   onClose,
   onSubmit,
 }) => {
+  const bankAccounts = accounts.filter((a) => a.type !== 'CREDIT_CARD');
+  const preferredAccount =
+    bankAccounts.find((a) => a.ownership === 'PF' && /ita[uú]/i.test(`${a.name} ${a.institution}`)) ||
+    bankAccounts.find((a) => a.isDefault) ||
+    bankAccounts.find((a) => a.ownership === 'PF') ||
+    bankAccounts[0];
+  const [selectedAccountId, setSelectedAccountId] = useState(preferredAccount?.id || '');
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const [tab, setTab] = useState<OperationModalTab>(initialTab);
@@ -145,6 +155,7 @@ export const InvestmentOperationModal: React.FC<InvestmentOperationModalProps> =
         quantity: 1,
         unitPriceCents: amountCents,
         totalCents: amountCents,
+        accountId: selectedAccountId || preferredAccount?.id,
         notes: notes.trim() || undefined,
       });
       onClose();
@@ -169,6 +180,7 @@ export const InvestmentOperationModal: React.FC<InvestmentOperationModalProps> =
         quantity: currentShares,
         unitPriceCents: perShare,
         totalCents: parsedDivGrossCents,
+        accountId: selectedAccountId || preferredAccount?.id,
         grossPerShareCents: perShare,
         notes: notes.trim() || undefined,
       });
@@ -197,6 +209,7 @@ export const InvestmentOperationModal: React.FC<InvestmentOperationModalProps> =
       quantity: parsedQty,
       unitPriceCents: parsedPriceCents,
       totalCents: orderTotalCents,
+      accountId: selectedAccountId || preferredAccount?.id,
       directToFunnel: tab === 'SELL' ? directToFunnel : undefined,
       notes: notes.trim() || undefined,
     });
@@ -552,6 +565,30 @@ export const InvestmentOperationModal: React.FC<InvestmentOperationModalProps> =
                 </div>
               )}
             </>
+          )}
+
+          {/* Account selector (Origin for BUY/RF, Destination for SELL/DIVIDEND) */}
+          {bankAccounts.length > 0 && (
+            <div>
+              <label
+                htmlFor="op-account"
+                className="block text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] mb-1"
+              >
+                {tab === 'BUY' || tab === 'RF_CONTRIBUTION' ? 'Conta de Origem (débito)' : 'Conta de Destino (crédito)'}
+              </label>
+              <select
+                id="op-account"
+                value={selectedAccountId || preferredAccount?.id || ''}
+                onChange={(e) => setSelectedAccountId(e.target.value)}
+                className="w-full bg-[#F7F7F5] dark:bg-[#18181B] border border-[#E5E5E0] dark:border-[#2E2E33] rounded-lg px-3 py-2 text-sm text-[#111111] dark:text-[#F5F5F5] cursor-pointer"
+              >
+                {bankAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.ownership})
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
 
           {/* Optional notes */}
