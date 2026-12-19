@@ -698,25 +698,16 @@ export default function App() {
     billingMonth: string
   ) => {
     const baseId = `tx_cc_instbill_${Date.now()}`;
+    const billingStartDate = `${billingMonth}-01`;
 
-    // Advance first installment explicitly to the NEXT billing month (billingMonth + 1)
-    const [yStr, mStr] = billingMonth.split('-');
-    let nextYear = parseInt(yStr, 10);
-    let nextMonth = parseInt(mStr, 10) + 1;
-    if (nextMonth > 12) {
-      nextMonth = 1;
-      nextYear += 1;
-    }
-    const nextBillingMonth = `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
-    const nextBillingStartDate = `${nextBillingMonth}-01`;
-
+    // Start installments IN the current billingMonth (1st installment included in current bill)
     const schedule = generateInstallmentSchedule(
       amountCents,
       installmentCount,
-      nextBillingStartDate,
+      billingStartDate,
       card,
       monthlyInterestRatePct,
-      nextBillingMonth
+      billingMonth
     );
 
     const installmentTxs: Transaction[] = schedule.map((item) => ({
@@ -763,7 +754,7 @@ export default function App() {
     }));
 
     showNotification(
-      `Fatura ${billingMonth} marcada como parcelada em ${installmentCount}x (lançada a partir de ${nextBillingMonth}, sem debitar da conta).`
+      `Fatura ${billingMonth} parcelada em ${installmentCount}x (1ª parcela incluída em ${billingMonth}, sem debitar da conta).`
     );
   };
 

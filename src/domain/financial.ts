@@ -744,7 +744,7 @@ export function calculateCardStatementBreakdown(
   transactions: Transaction[],
   referenceMonth: string = new Date().toISOString().slice(0, 7)
 ): CardStatementBreakdown {
-  const byMonth = new Map<string, { charges: number; payments: number }>();
+  const byMonth = new Map<string, { charges: number; payments: number; installmentBillCharges: number }>();
 
   for (const tx of transactions) {
     if (tx.status === 'VOIDED') continue;
@@ -754,9 +754,13 @@ export function calculateCardStatementBreakdown(
       tx.billingMonth ||
       (isCreditCardExpense(tx) ? getStatementMonthForDate(tx.date, card) : tx.date.slice(0, 7));
 
-    const cur = byMonth.get(txMonth) || { charges: 0, payments: 0 };
+    const cur = byMonth.get(txMonth) || { charges: 0, payments: 0, installmentBillCharges: 0 };
     if (isCreditCardExpense(tx)) {
-      cur.charges += tx.amountCents;
+      if (tx.installmentId?.startsWith('tx_cc_instbill_')) {
+        cur.installmentBillCharges += tx.amountCents;
+      } else {
+        cur.charges += tx.amountCents;
+      }
     } else if (tx.type === 'CARD_PAYMENT' || (tx.type === 'REFUND' && tx.paymentMethod === 'CREDIT_CARD')) {
       cur.payments += tx.amountCents;
     }
@@ -768,8 +772,14 @@ export function calculateCardStatementBreakdown(
 
   for (const [ym, info] of byMonth.entries()) {
     const override = card.statementStatuses?.[ym]?.status;
-    if (override === 'PAID' || override === 'INSTALLMENT') continue;
-    const remaining = Math.max(0, info.charges - info.payments);
+    if (override === 'PAID') continue;
+    // When a statement is marked INSTALLMENT, replace its original lump-sum charges
+    // with the installment-plan slice belonging to this month (no double count!)
+    const effectiveCharges =
+      override === 'INSTALLMENT'
+        ? info.installmentBillCharges
+        : info.charges + info.installmentBillCharges;
+    const remaining = Math.max(0, effectiveCharges - info.payments);
     if (ym === referenceMonth) {
       currentBillCents = remaining;
     } else if (ym > referenceMonth) {
