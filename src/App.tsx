@@ -642,33 +642,26 @@ export default function App() {
   };
 
   const handleUpdateCreditCard = (updated: CreditCard) => {
-    setState((prev) => {
-      const oldCard = prev.creditCards.find((c) => c.id === updated.id);
-      const cycleChanged =
-        oldCard && (oldCard.closingDay !== updated.closingDay || oldCard.dueDay !== updated.dueDay);
-
-      return {
-        ...prev,
-        creditCards: prev.creditCards.map((c) => (c.id === updated.id ? updated : c)),
-        // Recalculate billingMonth for regular card purchases when closingDay/dueDay changes
-        transactions: cycleChanged
-          ? prev.transactions.map((t) => {
-              if (
-                t.status === 'VOIDED' ||
-                t.creditCardId !== updated.id ||
-                t.installmentId ||
-                t.type === 'CARD_PAYMENT'
-              ) {
-                return t;
-              }
-              return {
-                ...t,
-                billingMonth: getStatementMonthForDate(t.date, updated),
-              };
-            })
-          : prev.transactions,
-      };
-    });
+    setState((prev) => ({
+      ...prev,
+      creditCards: prev.creditCards.map((c) => (c.id === updated.id ? updated : c)),
+      // Always refresh automatic billingMonth on non-installment card purchases
+      transactions: prev.transactions.map((t) => {
+        if (
+          t.status === 'VOIDED' ||
+          t.creditCardId !== updated.id ||
+          t.installmentId ||
+          t.billingMonthManual ||
+          t.type === 'CARD_PAYMENT'
+        ) {
+          return t;
+        }
+        return {
+          ...t,
+          billingMonth: getStatementMonthForDate(t.date, updated),
+        };
+      }),
+    }));
     showNotification(`Cartão "${updated.name}" atualizado.`);
   };
 

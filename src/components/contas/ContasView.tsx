@@ -17,7 +17,7 @@ import {
   calculateCreditCardLiabilities,
   formatCurrency,
   getDefaultAccount,
-  getStatementMonthForDate,
+  getEffectiveStatementMonth,
   isCreditCardExpense,
   parseCurrencyToCents,
   sortAccountsWithDefaultFirst,
@@ -1077,9 +1077,7 @@ export const ContasView: React.FC<ContasViewProps> = ({
                     if (cardTxs.length === 0) return null;
                     const monthMap = new Map<string, { charges: number; payments: number; count: number }>();
                     for (const t of cardTxs) {
-                      const m =
-                        t.billingMonth ||
-                        (isCreditCardExpense(t) ? getStatementMonthForDate(t.date, card) : t.date.slice(0, 7));
+                      const m = getEffectiveStatementMonth(t, card);
                       const cur = monthMap.get(m) || { charges: 0, payments: 0, count: 0 };
                       if (isCreditCardExpense(t)) {
                         cur.charges += t.amountCents;
@@ -1180,14 +1178,11 @@ export const ContasView: React.FC<ContasViewProps> = ({
                                     <div className="pt-1.5 border-t border-[#E5E5E0] dark:border-[#222225] space-y-1.5 text-[11px]">
                                       {(() => {
                                         const stTxs = cardTxs
-                                          .filter((t) => {
-                                            const m =
-                                              t.billingMonth ||
-                                              (isCreditCardExpense(t)
-                                                ? getStatementMonthForDate(t.date, card)
-                                                : t.date.slice(0, 7));
-                                            return m === ym && isCreditCardExpense(t);
-                                          })
+                                          .filter(
+                                            (t) =>
+                                              getEffectiveStatementMonth(t, card) === ym &&
+                                              isCreditCardExpense(t)
+                                          )
                                           .sort((a, b) => a.date.localeCompare(b.date));
                                         if (stTxs.length === 0) return null;
                                         return (

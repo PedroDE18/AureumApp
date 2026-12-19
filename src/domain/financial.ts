@@ -735,6 +735,25 @@ export interface CardStatementBreakdown {
 }
 
 /**
+ * Single source of truth for which statement month (YYYY-MM) a transaction belongs to.
+ * - CARD_PAYMENT, installments, and explicitly overridden transactions honor `tx.billingMonth`.
+ * - Regular card purchases ALWAYS derive from `tx.date` + live `card.closingDay`/`card.dueDay`
+ *   so stale saved `billingMonth` values from older versions never trap purchases in wrong months.
+ */
+export function getEffectiveStatementMonth(tx: Transaction, card: CreditCard): string {
+  if (
+    tx.billingMonth &&
+    (tx.billingMonthManual || tx.installmentId || tx.type === 'CARD_PAYMENT')
+  ) {
+    return tx.billingMonth;
+  }
+  if (isCreditCardExpense(tx)) {
+    return getStatementMonthForDate(tx.date, card);
+  }
+  return tx.billingMonth || tx.date.slice(0, 7);
+}
+
+/**
  * Splits a credit card's transactions into the referenced statement month vs future statements.
  * Payments strictly offset their OWN billingMonth so historical bill payments never wipe out
  * the current open statement. Respects manual per-month `statementStatuses` overrides.
@@ -750,9 +769,7 @@ export function calculateCardStatementBreakdown(
     if (tx.status === 'VOIDED') continue;
     if (tx.creditCardId !== card.id) continue;
 
-    const txMonth =
-      tx.billingMonth ||
-      (isCreditCardExpense(tx) ? getStatementMonthForDate(tx.date, card) : tx.date.slice(0, 7));
+    const txMonth = getEffectiveStatementMonth(tx, card);
 
     const cur = byMonth.get(txMonth) || { charges: 0, payments: 0, installmentBillCharges: 0 };
     if (isCreditCardExpense(tx)) {

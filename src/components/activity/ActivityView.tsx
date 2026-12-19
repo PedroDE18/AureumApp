@@ -87,6 +87,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({
       paymentMethod: editPaymentMethod,
       creditCardId: editCardId || undefined,
       billingMonth: editBillingMonth || undefined,
+      billingMonthManual: editBillingMonth ? editBillingMonth !== (selectedTx.billingMonth || '') || selectedTx.billingMonthManual : false,
     };
     onUpdateTransaction(updated);
     setSelectedTx(null);

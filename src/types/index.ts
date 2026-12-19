@@ -82,6 +82,7 @@ export interface Transaction {
   notes?: string;
   creditCardId?: string;
   billingMonth?: string; // YYYY-MM statement month this purchase or payment belongs to
+  billingMonthManual?: boolean; // true only when user explicitly overrides statement month
   interestRateMonthlyPct?: number; // monthly interest rate (% a.m.) for installments
   installmentId?: string;
   installmentNumber?: number;
