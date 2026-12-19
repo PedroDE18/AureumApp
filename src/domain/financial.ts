@@ -199,6 +199,8 @@ export function calculateCreditCardLiabilities(
           accountMap.get(c.linkedAccountId)?.ownership === acc.ownership)
     );
 
+  const cardMap = new Map(creditCards.map((c) => [c.id, c]));
+
   for (const tx of transactions) {
     if (tx.status === 'VOIDED') continue;
     const acc = accountMap.get(tx.accountId);
@@ -207,8 +209,16 @@ export function calculateCreditCardLiabilities(
     const resolvedCardId =
       tx.creditCardId ||
       (isLegacyCardAcc && acc ? findCardForLegacyAccount(acc)?.id : undefined);
+    const resolvedCard = resolvedCardId ? cardMap.get(resolvedCardId) : undefined;
 
     if (isCreditCardExpense(tx)) {
+      // Skip charges belonging to statements manually marked PAID (or replaced by an installment plan)
+      if (resolvedCard?.statementStatuses) {
+        const stMonth = getEffectiveStatementMonth(tx, resolvedCard);
+        const stStatus = resolvedCard.statementStatuses[stMonth]?.status;
+        if (stStatus === 'PAID') continue;
+        if (stStatus === 'INSTALLMENT' && !tx.installmentId?.startsWith('tx_cc_instbill_')) continue;
+      }
       if (resolvedCardId) {
         rawByCard[resolvedCardId] = (rawByCard[resolvedCardId] ?? 0) + tx.amountCents;
       }
@@ -222,6 +232,12 @@ export function calculateCreditCardLiabilities(
       const paymentCardId =
         tx.creditCardId ||
         (targetIsLegacyCardAcc && targetAcc ? findCardForLegacyAccount(targetAcc)?.id : undefined);
+      const paymentCard = paymentCardId ? cardMap.get(paymentCardId) : undefined;
+      // If the referenced statement is already marked PAID, do not double-subtract its payment
+      if (paymentCard?.statementStatuses) {
+        const stMonth = getEffectiveStatementMonth(tx, paymentCard);
+        if (paymentCard.statementStatuses[stMonth]?.status === 'PAID') continue;
+      }
 
       if (paymentCardId) {
         rawByCard[paymentCardId] = (rawByCard[paymentCardId] ?? 0) - tx.amountCents;
