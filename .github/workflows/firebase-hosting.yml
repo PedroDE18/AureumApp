@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+concurrency:
+  group: firebase-deploy-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -21,6 +26,8 @@ jobs:
           cache: 'npm'
 
       - run: npm ci --legacy-peer-deps
+      - run: npm run lint
+      - run: npx tsx --test src/domain/financial.test.ts src/domain/flowGraph.test.ts src/domain/investmentEngine.test.ts src/domain/firestore.rules.test.ts
       - run: npm run build
 
       - uses: google-github-actions/auth@v2
