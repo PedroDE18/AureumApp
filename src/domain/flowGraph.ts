@@ -506,13 +506,14 @@ export function buildSplitCashFlowGraph(
       continue;
     }
 
-    // 2. Credit card settlement is a liability payment, never a second expense
-    if (tx.type === 'CARD_PAYMENT' || tx.type === 'REFUND') {
-      continue;
-    }
+    const catLower = (tx.category || '').toLowerCase();
+    const isInvCategory = /invest|aporte|aplica[çc]|dividendo|rendimento|provento|resgate/.test(catLower);
 
-    // 3. Investments special case: vertical links with Conta PF only
-    if (tx.type === 'INVESTMENT_CONTRIBUTION') {
+    // 1. Investments special case (including manual EXPENSE/INCOME tagged with investment category)
+    if (
+      tx.type === 'INVESTMENT_CONTRIBUTION' ||
+      (tx.type === 'EXPENSE' && isInvCategory)
+    ) {
       contributionsCents += tx.amountCents;
       const pfInfo = resolveFlowBankAccount(tx, 'PF');
       const bucket = ensureAccountBucket('PF', pfInfo);
@@ -528,7 +529,11 @@ export function buildSplitCashFlowGraph(
       continue;
     }
 
-    if (tx.type === 'DIVIDEND' || tx.type === 'INVESTMENT_WITHDRAWAL') {
+    if (
+      tx.type === 'DIVIDEND' ||
+      tx.type === 'INVESTMENT_WITHDRAWAL' ||
+      (tx.type === 'INCOME' && isInvCategory)
+    ) {
       // Never routed as standard external Income on the far left!
       dividendsAndWithdrawalsCents += tx.amountCents;
       const pfInfo = resolveFlowBankAccount(tx, 'PF');
@@ -542,6 +547,11 @@ export function buildSplitCashFlowGraph(
         label: pfInfo.label,
         volume: prevInv.volume + tx.amountCents,
       });
+      continue;
+    }
+
+    // 2. Credit card settlement is a liability payment, never a second expense
+    if (tx.type === 'CARD_PAYMENT' || tx.type === 'REFUND') {
       continue;
     }
 
