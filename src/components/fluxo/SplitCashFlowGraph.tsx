@@ -59,9 +59,9 @@ const COL3_W = 204;
 const COL4_X = 898; // Expenses
 const COL4_W = 216;
 
-const NODE_GAP = 12;
-const MIN_NODE_H = 38;
-const MIN_ACCOUNT_H = 54;
+const NODE_GAP = 10;
+const MIN_NODE_H = 16;
+const MIN_ACCOUNT_H = 44;
 
 function buildRibbon(
   x1: number,
@@ -106,11 +106,11 @@ function layoutColumnNodes(
   );
   const sumRaw = rawHeights.reduce((a, b) => a + b, 0);
   const scale =
-    sumRaw > availableH - totalGaps && availableH - totalGaps > nodes.length * 30
+    sumRaw > availableH - totalGaps && availableH - totalGaps > nodes.length * minNodeH
       ? (availableH - totalGaps) / sumRaw
       : 1;
 
-  const finalHeights = rawHeights.map((h) => Math.max(30, h * scale));
+  const finalHeights = rawHeights.map((h) => Math.max(minNodeH, h * scale));
   const totalBlockH = finalHeights.reduce((a, b) => a + b, 0) + totalGaps;
   let cursorY = topY + Math.max(0, (availableH - totalBlockH) / 2);
 
@@ -843,24 +843,24 @@ export const SplitCashFlowGraph: React.FC<SplitCashFlowGraphProps> = ({
               <marker
                 id="arrow-down-gray"
                 viewBox="0 0 10 10"
-                refX="5"
-                refY="6"
+                refX="7"
+                refY="5"
                 markerWidth="6"
                 markerHeight="6"
                 orient="auto"
               >
-                <path d="M 1 2 L 5 8 L 9 2" fill="none" stroke="#8E8E93" strokeWidth="1.8" />
+                <path d="M 2 1 L 8 5 L 2 9" fill="none" stroke="#8E8E93" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               </marker>
               <marker
                 id="arrow-up-gray"
                 viewBox="0 0 10 10"
-                refX="5"
-                refY="4"
+                refX="7"
+                refY="5"
                 markerWidth="6"
                 markerHeight="6"
                 orient="auto"
               >
-                <path d="M 1 8 L 5 2 L 9 8" fill="none" stroke="#8E8E93" strokeWidth="1.8" />
+                <path d="M 2 1 L 8 5 L 2 9" fill="none" stroke="#8E8E93" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               </marker>
             </defs>
 
